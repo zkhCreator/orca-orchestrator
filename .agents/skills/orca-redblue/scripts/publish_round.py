@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Publish prepared commits to task-owned branches and read back the remote refs.
+"""Publish round archives and integrate prepared commits into the recorded business branch.
 
-The caller supplies the previous verified remote tips and owns the content review.
-This helper uses ordinary fast-forward Git pushes. Receipts contain only refs and
-object IDs. It does not stage files or create commits.
+The caller selects the authorized destination, prepares any merge and verifies its content.
+Use ordinary fast-forward pushes and read the remote back. A receipt identifies both the
+observed tip and the round it contains. The caller's checkout and index stay untouched.
 """
 import argparse
 import json
@@ -31,38 +31,64 @@ def read_remote(repo, remote, names):
     return refs
 
 
-def publish(repo, remote, entries):
+def contains(repo, ancestor, tip):
+    return git(repo, "merge-base", "--is-ancestor", ancestor, tip).returncode == 0
+
+
+def publish(repo, remote, entries, integrations=()):
     if remote not in git(repo, "remote").stdout.splitlines() or remote.startswith("-"):
         raise ValueError("Use a configured Git remote name.")
     targets = {}
     previous = {}
-    for branch, commit, old in entries:
+    integrated = {}
+    updates = [(branch, branch, commit, old, False) for branch, commit, old in entries]
+    updates.extend((source, dest, commit, old, True) for source, dest, commit, old in integrations)
+    if not updates:
+        raise ValueError("Supply at least one archive or integration target.")
+    for source, branch, commit, old, is_integration in updates:
+        source_ref = "refs/heads/" + source
         ref = "refs/heads/" + branch
-        if branch.startswith("-") or git(repo, "check-ref-format", ref).returncode:
-            raise ValueError("Invalid destination branch.")
+        if any(name.startswith("-") or git(repo, "check-ref-format", "refs/heads/" + name).returncode
+               for name in (source, branch)):
+            raise ValueError("Invalid source or destination branch.")
         if ref in targets:
             raise ValueError("A destination was supplied twice.")
-        resolved = git(repo, "rev-parse", "--verify", ref + "^{commit}")
+        resolved = git(repo, "rev-parse", "--verify", source_ref + "^{commit}")
         if resolved.returncode:
-            raise ValueError("Create the dedicated local task branch before publishing.")
+            raise ValueError("The named local source branch must exist.")
         size = len(resolved.stdout.strip())
         if not re.fullmatch(r"[0-9a-f]{%d}" % size, commit):
             raise ValueError("Supply a full immutable commit ID.")
-        if git(repo, "merge-base", "--is-ancestor", commit, resolved.stdout.strip()).returncode:
+        if not contains(repo, commit, resolved.stdout.strip()):
             raise ValueError("The selected commit is outside the local task branch.")
         if old != "absent":
             if not re.fullmatch(r"[0-9a-f]{%d}" % size, old):
                 raise ValueError("Supply the full previous remote tip or absent.")
-            if git(repo, "merge-base", "--is-ancestor", old, commit).returncode:
-                raise ValueError("The requested update does not extend the verified history.")
+            if not contains(repo, old, commit) and not (is_integration and contains(repo, commit, old)):
+                raise ValueError("Prepare and verify a merge with the previous remote tip before publishing.")
+        if is_integration:
+            integrated[ref] = commit
         targets[ref] = commit
         previous[ref] = None if old == "absent" else old
+
+    def satisfied(ref, observed):
+        if ref not in integrated:
+            return observed == targets[ref]
+        if observed is None:
+            return False
+        if git(repo, "cat-file", "-e", observed + "^{commit}").returncode:
+            fetched = git(repo, "fetch", "--quiet", "--no-tags", "--no-recurse-submodules",
+                          "--no-write-fetch-head", "--refmap=", remote, ref)
+            if fetched.returncode:
+                return False
+        prior = previous[ref]
+        return contains(repo, integrated[ref], observed) and (prior is None or contains(repo, prior, observed))
 
     before = read_remote(repo, remote, targets)
     pending = []
     for ref, target in targets.items():
         actual = before.get(ref)
-        if actual == target:
+        if satisfied(ref, actual):
             continue
         if actual != previous[ref]:
             raise ValueError("Remote tip differs from the recorded predecessor for " + ref)
@@ -71,22 +97,27 @@ def publish(repo, remote, entries):
         flags = ["--atomic"] if len(pending) > 1 else []
         push = git(repo, "push", "--porcelain", *flags, remote, *pending)
     after = read_remote(repo, remote, targets)
-    if after != targets:
+    if not all(satisfied(ref, after.get(ref)) for ref in targets):
         if pending and push.returncode:
             raise ValueError("Push was rejected or interrupted. Remote readback did not confirm all requested commits.")
         raise ValueError("Remote refs changed during publication. Inspect and preserve both histories.")
-    return {"remote": remote, "verified_refs": after}
+    receipt = {"remote": remote, "verified_refs": after}
+    if integrated:
+        receipt["integrated_commits"] = integrated
+    return receipt
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--remote", required=True)
-    parser.add_argument("--ref", action="append", nargs=3, required=True,
+    parser.add_argument("--ref", action="append", nargs=3, default=[],
                         metavar=("TASK_BRANCH", "COMMIT", "PREVIOUS_OR_ABSENT"))
+    parser.add_argument("--into", action="append", nargs=4, default=[],
+                        metavar=("PREPARED_BRANCH", "BUSINESS_BRANCH", "COMMIT", "PREVIOUS_OR_ABSENT"))
     args = parser.parse_args()
     try:
-        receipt = publish(args.repo, args.remote, args.ref)
+        receipt = publish(args.repo, args.remote, args.ref, args.into)
     except (OSError, ValueError) as error:
         print(str(error), file=sys.stderr)
         return 1
