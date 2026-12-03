@@ -1,6 +1,6 @@
 # AGY 选号与任务重启
 
-Main 在派出方案或代码终审前执行本页。运行中收到明确的账号或模型限额错误时，也从这里恢复。在部署者已授权的账号列表内，Main 默认直接确认账号选择和“继续以此账号使用 AGY”的常规授权。审查工具权限仍按只读盲审配置，购买积分、新增账号、输入密码或验证码不属于这项授权。
+Main 在派出方案或代码的官方 Gemini 审查前执行本页。运行中收到明确的账号或模型限额错误时，也从这里恢复。在部署者已授权的账号列表内，Main 默认直接确认账号选择和“继续以此账号使用 AGY”的常规授权。审查工具权限仍按只读盲审配置，购买积分、新增账号、输入密码或验证码不属于这项授权。
 
 ## 从账号列表选可用账号
 
@@ -19,15 +19,15 @@ agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py --po
 
 在 `agy` 成功返回时，检查器退出码 `0` 表示目标池的适用窗口都有余额，`1` 表示发现已耗尽的窗口，`2` 表示读数不足以判定。`agy` 查询失败统一按未知处理。旧版只有文本面板时，在 `/usage` 核对同样的窗口。账号身份要另行核对。[Google 官方额度说明](https://antigravity.google/docs/cli/commands/usage)
 
-## 重启未完成的 AGY 终审
+## 重启未完成的 Gemini 审查
 
 | 现场 | Main 的动作 |
 | --- | --- |
-| 首次派工前换号 | 核对新身份与额度后，向原 Run 的该终审 Task 派一次新 AGY 会话。此时没有前次 Dispatch 可重试。 |
+| 首次派工前换号 | 核对新身份与额度后，向原 Run 中该角色的审查 Task 派一次新 AGY 会话。此时没有前次 Dispatch 可重试。 |
 | 已派工并明确因额度或授权中断 | 记录 Run、Task、当前 Dispatch、门禁、模型和候选摘要。用 `orca orchestration worker-show --environment local --dispatch <旧Dispatch>` 对账。若该 AGY 仍在运行且确需换号，用 `worker-stop` 精确停止此 Dispatch 并核实退出。旧尝试已结算且确认退出后，换到可用账号，重启同一个 Task。 |
 | 启动响应丢失、停机未确认，或 Main 自身重启 | 查原请求回执、`worker-show` 和 `worker-list`，先确定当前有效 Dispatch。只有旧尝试仍有效且尚未有替代派工，才能采纳它的完整回执。仅有超时、`stop_unknown`、`unverifiable` 或窗口关闭时，保持该门禁待核实。 |
 | 替代 Dispatch 已启动，此时旧 Dispatch 才交回 `PASS` | 将迟到回执归档，继续等待新 Dispatch。即便账号、角色和候选全部相同，旧回执也不能放行、取消新尝试或触发通知。 |
-| 历史 Dispatch 是 `succeeded`，但完整报告的结论是 `BLOCKED` | 保留报告。阻塞原因消失、旧进程已退出且门禁仍未完成时，按下文重开同一 Task。有效终审已 `PASS` 的门禁直接沿用。 |
+| 历史 Dispatch 是 `succeeded`，但完整报告的结论是 `BLOCKED` | 保留报告。阻塞原因消失、旧进程已退出且门禁仍未完成时，按下文重开同一 Task。同一候选、同一角色已核实的 `PASS` 仍然有效。 |
 
 派工前在本地检查点保存原 Run、Task、候选摘要、待替代的 Dispatch 和下一步。取得派工回执后立即登记新 Dispatch 为唯一有效尝试。若回执未知，先对账，不重复发起。只有最新已失败或已停止的 Dispatch 可以传给 `--retry-of`。重新指定原只读快照工作区和同一 Gemini 模型。自建隔离 ACP 时，在选定账号下创建**新进程、新会话和新 handle**，再采用第二种形式。两种形式择一执行。
 
@@ -38,4 +38,4 @@ orca orchestration worker-start --environment local --run <原Run> --task <原Ta
 
 若额度错误阻止产生完整审查结论，Worker 按运行失败回报。对于表中的 `succeeded` 加 `BLOCKED`，先确认没有活动尝试且未熔断，再用 `orca orchestration task-update --environment local --run <原Run> --id <原Task> --status ready` 重开。收到 `ready` 后，在同一 Task 新派一次，省略 `--retry-of`，并在检查点关联旧 Dispatch。若 Orca 拒绝状态转换、返回熔断或结果不明，按 CLI 的 `next` 及恢复指引处理，保留原有失败记录。见 `orca skills get orchestration --reference references/recovery-and-cleanup.md`。
 
-新 Dispatch 从头读取同一冻结候选。不要使用 `--continue`、`--resume` 或旧 ACP session，也不要将旧输出放进盲审输入。保留同一候选已有的红蓝签审和测试。Main 记录新旧 Dispatch 的替代关系，只接受当前有效尝试与候选匹配的终审回执。若候选本身已改动，走新版候选的完整审查流程。
+新 Dispatch 从头读取同一冻结候选。不要使用 `--continue`、`--resume` 或旧 ACP session，也不要将旧输出放进盲审输入。同一候选仅一位 Gemini reviewer 中断时，只重启该角色的 Task。另一位已核实的 `PASS` 和同版测试证据仍有效。Main 记录新旧 Dispatch 的替代关系，只接受当前有效尝试与候选及该 Gemini 角色匹配的审查回执。若候选本身已改动，走新版候选的完整审查流程。
