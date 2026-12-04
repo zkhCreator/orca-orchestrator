@@ -242,3 +242,4 @@ sequenceDiagram
 - 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.zh-CN.md)
 - 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.zh-CN.md)
 - 试跑与审查 Run 生成的临时项目盘点、隐藏与注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.zh-CN.md)
+- 可选本机扩展（不包含在默认 Skill 中）：[Cockpit Tools AGY 选号辅助](extensions/agy-cockpit-accounts/SKILL.zh-CN.md)

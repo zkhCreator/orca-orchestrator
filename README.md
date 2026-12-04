@@ -242,3 +242,4 @@ Verify each role's provider, model, and effort tier against your deployment and 
 - Finding verification, rework dispatch, and round-by-round archival: [Iteration History](.agents/skills/orca-redblue/references/iteration-history.md)
 - Same-candidate comparison of review configurations: [Route Evaluation](.agents/skills/orca-redblue/references/route-evaluation.md)
 - Inventory, hiding, and deregistration of temporary Orca review projects: [Project Cleanup](.agents/skills/orca-redblue/references/project-cleanup.md)
+- Optional local extension (not included in the default skill): [Cockpit Tools AGY Account Helper](extensions/agy-cockpit-accounts/SKILL.md)

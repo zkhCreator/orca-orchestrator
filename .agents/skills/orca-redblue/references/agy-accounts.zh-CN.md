@@ -6,10 +6,10 @@ Main 在派出方案或代码的官方 Gemini 审查前执行本页。运行中�
 
 ## 从账号列表选可用账号
 
-1. 在执行 Worker 的机器上打开 Cockpit Tools → Antigravity → 账号总览。使用账号行的目标模型额度，必要时点该行的「刷新配额」。有匹配版本的 `cockpit-cli` 时，也可用 `account platforms --json` 确认平台 ID，用 `account list <平台ID> --json` 列出现有账号，再用 `account quota <平台ID> <账号ID> --refresh --json` 查询该账号。只在本机处理身份，运行记录使用脱敏标识。[Cockpit Tools 账号命令](https://github.com/jlcodes99/cockpit-tools/blob/v1.5.5/README.md#全平台账号自动化)
+1. 在执行 Worker 的机器上，通过 Orca 托管账号（`orca account list --agent antigravity --json`）或本机官方 `agy` CLI 账号列表核对部署者已授权的 Antigravity 账号。只在本机处理身份，运行记录使用脱敏标识。
 2. 以任务指定的 Gemini 模型或官方确认的共享额度池为准。该账号适用的每个窗口都须有剩余量。例如列表同时显示 Gemini 的 5 小时和周额度时，两项都要大于零。其他模型有余额、套餐名称或显示「—」均不能证明可用。额度过期或缺失先刷新。当前官方 CLI 登录账号若在列表中且符合条件，直接沿用。否则按列表顺序选一个符合条件的账号。
-3. 使用与 Worker 实际启动方式相连的账号选择器。Orca 托管账号可在目标主机用 `orca account list --agent antigravity --json` 匹配账号，再用 `orca account select --agent antigravity --account <账号ID> --json` 选择。此设置对后续启动生效。Orca 托管列表为空，仍可使用 Cockpit 列表。若 Cockpit 的「切换到此账号」可作用于官方 CLI，就选该行并确认。若它只作用于 IDE，则在官方 CLI 的账号选择器中直接批准列表中的同一已登录身份。ACP 版本提供 `agy acp --login` 时，可从同一启动环境进入官方授权流程，授权助手退出后另起审查进程。
-4. 在与实际 Worker 相同的启动器和账号上下文中，从新启动的官方 `agy` 核对账号标识、目标模型和额度，再发送候选。账号可由官方 TUI 登录头核对，模型可由 `agy models` 或新 ACP 会话的实际模型选择核对。额度用 `agy usage --json` 或 TUI 的 `/usage`。如果桌面切换后 CLI 仍是旧身份，使用官方 CLI 已有身份的选择或授权入口再核对。无法绑定该身份时，记录结果并检查其余合格账号。不得导出、搬运或改写凭据来完成切换。
+3. 使用与 Worker 实际启动方式相连的账号选择器。Orca 托管账号可通过 `orca account select --agent antigravity --account <账号ID> --json` 选择，此设置对后续启动生效。否则在官方 `agy` CLI 的账号选择器中直接选用或批准列表中的同一已登录身份。ACP 版本提供 `agy acp --login` 时，可从同一启动环境进入官方授权流程，授权助手退出后另起审查进程。
+4. 在与实际 Worker 相同的启动器和账号上下文中，从新启动的官方 `agy` 核对账号标识、目标模型和额度，再发送候选。账号可由官方 TUI 登录头核对，模型可由 `agy models` 或新 ACP 会话的实际模型选择核对。额度用 `agy usage --json` 或 TUI 的 `/usage`。如果切换后 CLI 仍是旧身份，使用官方 CLI 已有身份的选择或授权入口再核对。无法绑定该身份时，记录结果并检查其余合格账号。不得导出、搬运或改写凭据来完成切换。
 5. 同一轮里记录已尝试账号及失败原因。遇到刚耗尽的账号，重新读取列表后选下一个。只有新的授权或额度数据表明失败原因已消失，才重试同一账号。所有候选都不可用时，在原 Run 保存候选、未完成门禁及可核实的恢复时间，标记 `BLOCKED`。网络失败、审查发现和隔离失败按各自原因处理。
 
 Main 可用随 Skill 附带的检查器读取当前官方额度。以下示例适用于列表显示 Gemini 的两种窗口。将脚本路径解析到 Main 的 Skill 目录，不需要给 reviewer 增加文件权限。
