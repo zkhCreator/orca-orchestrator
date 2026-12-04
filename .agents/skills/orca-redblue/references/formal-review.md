@@ -6,22 +6,27 @@ Main 按本页协调完整红蓝的方案、实现、签审和交付。部署预
 
 - **首次部署或预检**只核对仓库级 Skill、本机配置、命令帮助和验收入口。读取目标仓库适用的 `AGENTS.md` 和 `orca skills get orchestration`，检查 `orca status --json`、`orca orchestration worker-start --help`、模型目录及隔离能力。回报 Skill 路径、证据、待验证项和试跑指令。此入口不发模型样例，不创建 Run、Task 或 Worker，不切账号、改全局配置、改业务代码、提交、推送或外发。
 - **试跑**在临时仓库使用无敏感信息、可测试的小变更，执行下文的试跑验收。派工前核对目标工作区和基线均属于临时仓库。使用该小变更自己的验收命令，通知限于 Main 预览。
-- **完整红蓝新需求**明确需求、验收标准和约束，记录用户授权的通知渠道与收件人。在 Run 检查点记录各阶段的审查角色和顺序。同一 Main 串行接单，每个独立需求显式创建一个新 Run 并回报 `run_id`。并行需求各用独立 Main 和 Run。
+- **完整红蓝新需求**明确需求、验收标准和约束，记录用户授权的通知渠道与收件人。按[风险分级](risk-routing.md)在方案派工前记录风险证据。在 Run 检查点写明各阶段的角色、顺序、provider、模型和档位。同一 Main 串行接单，每个独立需求显式创建一个新 Run 并回报 `run_id`。并行需求各用独立 Main 和 Run。
 - **续跑**携带原 `run_id`，按原 Run 已约定的角色、顺序和候选回执对账，再推进未完成的门禁。创建新 Run 的授权不从“预检”或“续跑”推断。
 
 以下命令中的 `orca` 指当前会话按本机 orchestration 指南解析出的 CLI。使用原生 Run、Task、Worker、Dispatch 和回执。按目标仓库的 Git 隔离规则工作，已有分支、无关改动和凭据按原规则保护。
 
 ## 角色与路由
 
-从部署环境现有的配置或用户指示中确认审查模型、实现模型，以及机械任务使用的 OpenAI API provider 和模型选择器。Main 和方案作者沿用部署指定的 Codex 审查模型。第二组红、蓝双方均用原生 Codex 的 Astra，具体 Astra 型号取自部署配置。实现、代码返修及机械任务使用同一实现模型。下表中的模型名称和 provider 在派工时替换为实际配置。
+下表是正式 Run 的基线配置。评估新配置使用[离线盲测](route-evaluation.md)。正式签审按该 Run 已记录且符合仓库要求的配置核证。
+
+在部署环境核对 Main 与方案作者的审查模型、第二组的 Astra 型号、实现模型和可选的 API 模型选择器。派工时使用已确认的配置。
 
 | 角色 | 指定路由 | 工作与签审权限 |
 | --- | --- | --- |
-| Main、方案作者及返修者 | Codex 原生 · `<审查模型>` · `max` | 冻结或修订方案，派工，交叉核证，管理门禁、AGY 额度和通知。方案交给独立 reviewer 签审。 |
+| Main、方案作者及方案返修者 | Codex 原生 · `<审查模型>` · `max` | 处理方案、证据冲突与放行。方案交给独立 reviewer 签审。 |
 | 第一组 · Gemini 红方、Gemini 蓝方 | Google 官方 Antigravity CLI `agy` → 官方账号实际可用的 Gemini | 两位并行盲审，各自使用新的只读会话。每份回执须由对应的官方 Gemini 会话签发。 |
 | 第二组 · Astra 红方、Astra 蓝方 | Codex 原生 · 部署指定的 Astra 型号 · `max` | 两位并行盲审，各自使用新的只读会话，各交一份回执。 |
 | 实现与代码返修 | Codex 原生 · `<实现模型>` · `max` | 按已通过的方案实现和返修，交回按模块分组的改动及对应验证结果。实现者不得签审自己的代码。 |
-| 简单执行 | 配置的 provider → OpenAI API → `<实现模型>` · `max` | 为范围明确的机械子任务单开会话，只对该进程指定 provider 和明确的 OpenAI API 模型选择器。保留全局默认。自动路由组不能用于此角色，方案、实现及审查分别交给对应角色。 |
+| 简单执行 | 脚本优先。需模型理解的限定文本任务优先用部署可用的 Sol `low` | 已有授权且确需 OpenAI API 时，为该进程指定部署选定的 provider 与实际模型选择器。权限限于该机械子任务。 |
+
+
+用本地脚本核对候选摘要、回执身份和阶段计数，汇总同组的两份回执后再做语义裁定。隔离或安全问题收到即处理。在已有工具可分流时，常规摘要才交给 Sol `medium`。Main 根据原始证据判定业务缺陷、证据充分性和门禁。
 
 派工前核对生效的 provider、模型和推理档位。用 `codex debug models --bundled`、部署环境提供的 API 模型目录、`agy models` 和本地非敏感配置字段做静态核对。实际验证用无敏感样例，将本次请求与会话、Dispatch 和可核实的服务记录对应起来，核对请求使用的 provider、实际模型及适用档位。Main 本身也要核对。会话标题、模型自述、目录项和 `--model` 参数都不足以证实路由。只保留脱敏字段。已核实并记录的 OpenAI API 异常依下节切回原生 Codex。其他实际路由不符或无法核实，标记受影响的门禁为 `BLOCKED`，禁止静默替换。
 
@@ -34,12 +39,12 @@ Main 按本页协调完整红蓝的方案、实现、签审和交付。部署预
 ## Orca 派工与盲审输入
 
 1. 获准开单后，使用 `orca orchestration run-create --environment local --objective "<目标>" --json`。用 `task-create --run <run_id> --spec-file <规格>` 建立当前阶段的任务，用 `worker-start --run <run_id> --task <task_id>` 派工。本地运行时，Task 和 Worker 命令均带 `--environment local`。记录返回的 Run、Task、Dispatch 和实际会话标识。
-2. 为每个 Worker 指定相应工作区。实现可用 `--worktree new-child --base-branch <已确认的基线>`，审查只能指向已核实隔离的快照。Codex Worker 用 `--agent codex --model <模型> --effort max`。AGY 的 `--agent antigravity --model <Gemini ID>` 需核实实际启动的是官方 `agy`。需要逐进程选择 provider 或隔离参数时，参阅 `orca skills get orchestration --reference references/low-level-topology.md`，在目标位置启动全新会话，再以 `worker-start --task <task_id> --terminal <handle>` 纳入监督。模型和档位在创建该会话时设置。机械任务的独立 Codex 进程可以使用 `-c 'model_provider="<provider>"' --model "<API 模型选择器>" -c 'model_reasoning_effort="max"'`，两个占位符分别取自本机配置和该 provider 的模型目录。每轮审查使用全新 handle。
+2. 为每个 Worker 指定相应工作区。实现可用 `--worktree new-child --base-branch <已确认的基线>`，审查只能指向已核实隔离的快照。Codex Worker 用 `--agent codex --model <实际模型> --effort <角色档位>`。AGY 的 `--agent antigravity --model <Gemini ID>` 需核实实际启动的是官方 `agy`。逐进程选择 provider 或隔离参数时，参阅 `orca skills get orchestration --reference references/low-level-topology.md`，在目标位置按角色路由启动全新会话，再以 `worker-start --task <task_id> --terminal <handle>` 纳入监督。每轮审查使用全新 handle。
 3. 为本轮生成一份内容冻结、可校验摘要的审查包。包内仅有同一候选、验收标准和适用仓库规则。代码候选附同基线的完整改动及脱敏测试证据。四位 reviewer 各自取得同一份冻结材料的限读快照，只附自己的角色说明。两组的红方均找反例、失效路径和回归，蓝方均逐项核对验收条件及证据。派工说明写清已证实缺陷和待实测条件分别填入哪个回执栏。代码审查先读文件头的目的、职责、输入输出、边界和非目标。
 4. 验证实际可读范围和工具能力。快照不得暴露原工作树、Git 历史、越界链接、Main/开发者对话、记忆、索引、上轮报告、另一位 reviewer 的报告或可查询这些内容的工具。Reviewer 只向 Main 交回执，不能改候选。新终端、新 worktree、只读写权限或提示词本身都不足以证明隔离。在授权试跑中用无敏感的对照标记检查越界读取、自动注入和写入限制。任一项无法隔离或核实，在发真实候选前停在 `BLOCKED`。
 5. Main 先并行派 Gemini 红方和蓝方。两份回执均由对应角色签发、绑定当前阶段的同一 `candidate_id` 并显式 `PASS` 后，才并行派 Astra 红方和蓝方。四个角色分别建 Task，独立向 Main 交回执。各方的结论只由 Main 核证，后审者也只看到原始冻结材料。收到 Orca 回执后推进，没有待处理事件就结束当前轮次，等 Orca 唤醒。不要用定时任务或轮询脚本。
 
-每份审查回执至少给出 `candidate_id`、角色、显式结论（`PASS`、`CHANGES_REQUIRED` 或 `BLOCKED`）及可核验证据。已证实的缺陷在发现栏写明严重度、位置、预期、实测差异及证据出处。只读审查者在未执行项中列出仍需验证的条件，交给 Main 用同一冻结版本核实。仅缺必要证据时返回 `BLOCKED`。Main 按 `run_id / task_id / dispatch_id` 核对来源和预期角色。Orca 的 `worker_done` 或 Task 成功只说明收到了报告。只在 Main 核验通过后派下一道门，不用 Task 依赖自动放行。沉默、超时、证据缺失、格式不全和旧候选回执均不能放行。
+每份审查回执至少给出 `candidate_id`、角色、显式结论（`PASS`、`CHANGES_REQUIRED` 或 `BLOCKED`）及可核验证据。红方列出可复现的失效路径，蓝方逐项核对原始需求、实际入口和验收证据。任一方发现确认违反验收的缺陷可要求返修，缺必要证据时返回 `BLOCKED`。红蓝均写明严重度、位置、预期、实际结果与出处，将尚未实测的条件交给 Main 核实。Main 按 `run_id / task_id / dispatch_id` 核对来源和预期角色。Orca 的 `worker_done` 或 Task 成功只说明收到了报告。只在 Main 核验通过后派下一道门，不用 Task 依赖自动放行。沉默、超时、证据缺失、格式不全和旧候选回执均不能放行。
 
 ### 阶段后台命令的启停
 
@@ -61,6 +66,8 @@ Main 收到回执或接手续跑时对账，按 Orca 的 `worker-release` 回收
 
 ## 从方案到交付
 
+冻结代码候选时用完整补丁再做一次[风险检查](risk-routing.md)，把依据与对应的 `candidate_id` 放进 Main 的本地检查点。复审时沿用已确认的风险，再核对本版新增的风险。
+
 | 阶段 | Main 冻结什么 | 何时可以继续 |
 | --- | --- | --- |
 | 方案 | 需求、验收、约束和方案作者提交的方案，以冻结内容摘要标识方案 `candidate_id`。 | 先取得 Gemini 红、蓝对本方案 ID 的两份 `PASS`，再派 Astra 红、蓝。四个角色均通过且无未解决发现，才派实现者开发。 |
@@ -78,7 +85,7 @@ Main 收到回执或接手续跑时对账，按 Orca 的 `worker-release` 回收
 
 ## 临时仓库试跑验收
 
-用小变更真实走通方案审查、实现、测试和代码审查，核对每个角色的实际路由、档位和新 reviewer 的隔离证据。另派一项机械任务验证部署环境所选 provider → OpenAI API → 实现模型 `max`。试跑报告区分真实请求及其回执与**模拟故障回执**。仅故障分支可模拟，不消耗真实额度来制造限额，不把模拟通过算作真实验收。
+用小变更真实走通方案审查、实现、测试和代码审查，核对每个角色的实际路由、档位和新 reviewer 的隔离证据。试跑时验证风险资料缺失、小改动触及持久化或权限、普通改动三个分支。若试跑还明确包含 OpenAI API 机械任务，按该角色的指定档位核对实际 API 路由。试跑报告区分真实请求及其回执与**模拟故障回执**。仅故障分支可模拟，不消耗真实额度来制造限额，不把模拟通过算作真实验收。
 
 - 分别核对方案和代码的派工记录。只有一份 Gemini 通过回执，或另一份缺失、退回、受阻或属于其他候选时，应停在 Gemini 这一组。两位都对同一候选通过后，才出现 Astra 的两份独立任务。
 - Astra 一方要求返修并经 Main 核实时，作者修订候选。核对新 ID 从 Gemini 红、蓝重新开始，四个角色均重新签审。方案四份通过才进入实现，代码四份通过且必要测试通过才交付。
