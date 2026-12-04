@@ -1,25 +1,27 @@
-# 安装 Orca RedBlue
+English | [中文](INSTALL.zh-CN.md) · [Back to README](README.md)
 
-将 `orca-redblue` 安装到需要使用它的 Git 仓库。Codex 会从目标仓库的 `.agents/skills/` 发现技能。[Codex 技能发现说明](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
+# Installing Orca RedBlue
 
-## 准备环境
+Install `orca-redblue` into any Git repository where you want to use it. Codex discovers project skills from `.agents/skills/` inside the target repository. [Codex Skill Discovery](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills)
 
-- 在执行机器上准备 Orca 和本机 `orca` CLI，用 `orca --version` 确认可用。
-- 准备原生 Codex，并用 `codex --version` 确认 CLI 可用。[Codex CLI 安装](https://learn.chatgpt.com/docs/codex/cli)
-- 准备 Git 和 Python 3。技能的本地检查脚本使用 Python 标准库。
-- 正式 Gemini 签审需要官方 Antigravity CLI `agy` 和对目标模型有额度的已授权账号。局部复核优先使用 `agy` 的 Orchestrator。用 `agy --version` 确认 CLI 可用。[Antigravity CLI 安装](https://antigravity.google/docs/getting-started)
+## Prerequisites
 
-## 安装到目标仓库
+- Install Orca and the local `orca` CLI on the execution host, and confirm with `orca --version`.
+- Install Native Codex and verify the CLI with `codex --version`. [Codex CLI Installation](https://learn.chatgpt.com/docs/codex/cli)
+- Ensure Git and Python 3 are available. The skill's local verification scripts rely solely on the Python standard library.
+- Formal Gemini reviews require the official Antigravity CLI `agy` and authorized accounts with remaining quota for the target Gemini model. Local reviews prefer `agy` Orchestrator. Verify with `agy --version`. [Antigravity CLI Installation](https://antigravity.google/docs/getting-started)
 
-本仓库自带项目级 Skill。在本仓库使用时可从[验证安装](#验证安装)开始。
+## Install into a Target Repository
 
-先获取本仓库源码。已有检出可直接使用。
+This repository already includes the project-level skill. If using it directly inside this repository, jump to [Verify Installation](#verify-installation).
+
+First, clone this repository (or use an existing checkout):
 
 ```sh
 git clone https://github.com/zkhCreator/orca-orchestrator.git
 ```
 
-在目标仓库的根目录执行下面的命令，将 `/path/to/orca-orchestrator` 改为源码检出位置。整目录复制后，角色说明、参考文档和脚本会随 Skill 一起安装。
+Run the commands below from the root of your target repository, replacing `/path/to/orca-orchestrator` with your checkout path. Copying the directory installs the role definitions, reference guides, and helper scripts together with the skill.
 
 ```sh
 redblue_source="/path/to/orca-orchestrator/.agents/skills/orca-redblue"
@@ -32,11 +34,11 @@ test -f "$redblue_source/SKILL.md" &&
   cp -R "$redblue_source" "$redblue_target"
 ```
 
-目标路径已有同名 Skill 时，先对照所需版本，将旧目录移到 `.agents/skills/` 之外保留，再执行复制和下方验证。
+If a skill with the same name already exists at the target path, inspect versions first, move the old directory outside `.agents/skills/` for backup, then run the copy and verification steps below.
 
-## 验证安装
+## Verify Installation
 
-在目标仓库根目录检查入口和脚本，然后核对本机 Orca 应用及其自带的 `orchestration` 指南。
+From the root of the target repository, verify the skill entry, helper script, local Orca daemon, and built-in `orchestration` skill:
 
 ```sh
 test -f .agents/skills/orca-redblue/SKILL.md
@@ -46,10 +48,10 @@ orca skills get orchestration
 orca orchestration worker-start --help
 ```
 
-在目标仓库打开 Orca Codex 会话，从 `$` 技能选择器选中 `orca-redblue`。若刚安装的技能未出现，重开该仓库的 Codex 会话再检查。首次使用可发送以下预检请求。
+Open an Orca Codex session in the target repository and select `orca-redblue` from the `$` skill picker. If a newly installed skill does not appear immediately, reopen the Codex session in that repository and check again. For first-time setup, send the following preflight request:
 
 ```text
-$orca-redblue 请在当前仓库做首次部署预检，报告 Skill 路径、工具与模型配置以及待验证项。
+$orca-redblue Please run a first-time deployment preflight in the current repository and report the skill path, tool/model configuration, and pending verification items.
 ```
 
-预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑](.agents/skills/orca-redblue/references/formal-review.md#接单与预检)
+Preflight verifies local CLI commands, role routing, and workspace isolation capabilities. Before formal production use, validate dispatch, blind review, tests, and receipts on a small change inside a temporary repository: [Preflight & Trial Run (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md#接单与预检).

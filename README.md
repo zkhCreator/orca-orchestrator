@@ -1,42 +1,244 @@
+English | [中文](README.zh-CN.md)
+
 # Orca Orchestrator
 
-`orca-redblue` 是给 Orca Main 使用的开发与审查技能。Main 接收需求，按风险选择直接实现、局部复核或完整红蓝审查。
+`orca-redblue` is a development and review skill for **Orca Main**. Main receives a request and routes it by risk into direct implementation, local review, or a full dual-model-family red-blue formal review.
 
-[安装说明](INSTALL.md) · [技能入口](.agents/skills/orca-redblue/SKILL.md) · [完整红蓝流程](.agents/skills/orca-redblue/references/formal-review.md)
+[Installation](INSTALL.md) · [Skill Entry (zh-CN)](.agents/skills/orca-redblue/SKILL.md) · [Formal Red-Blue Flow (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md)
 
-## 使用
+## Usage
 
-在目标仓库的 Orca Codex 会话中调用 `$orca-redblue`，附上原始需求、验收条件和约束。
+Invoke `$orca-redblue` in an Orca Codex session inside the target repository, attaching the original requirements, acceptance criteria, and constraints.
 
-| 路径 | 适用场景 | 如何推进 |
+| Path | When to Use | How It Proceeds |
 | --- | --- | --- |
-| 直接实现 | 目标清楚、可回退，能从正常入口验收 | 当前 agent 实现、验证并交付。 |
-| 局部复核 | 有一个值得独立判断的具体风险 | Main 优先交给 AGY Orchestrator 只读复核，核实结论并完成交付。 |
-| 完整红蓝 | 用户或仓库要求完整签审，或关键方案需要独立审查 | 方案四方通过后才能实现，代码完成必要测试和四方签审后才能交付。 |
+| Direct Implementation | Goal is clear, reversible, and verifiable from normal entry points | The current agent implements, verifies, and delivers. |
+| Local Review | A specific risk warrants independent judgment | Main delegates read-only review to AGY Orchestrator first, verifies findings, and delivers. |
+| Formal Red-Blue | Requested by user/repo, or critical design needs independent sign-off | Plan must pass all 4 reviewers before coding; code must pass required tests and all 4 reviewers before delivery. |
 
-完整红蓝的方案和代码阶段各自先并行派 Gemini 红、蓝方，两份回执均对同一候选明确给出 `PASS` 后，再并行派 Astra 红、蓝方。Main 核实证据并裁定是否放行。返修产生新候选时，从 Gemini 红、蓝方重新签审。
+In Formal Red-Blue, both the Plan and Code stages dispatch **Gemini Red & Blue** in parallel first. Only after both return an explicit `PASS` bound to the same candidate ID does Main dispatch **Astra Red & Blue** in parallel. Main verifies raw evidence before gating or releasing. Any rework produces a new candidate ID and restarts sign-off from Gemini Red & Blue.
 
-## Agent 一览
+## End-to-End UML
 
-根目录的 `agents/` 指向 Skill 内随包安装的角色目录。派工时，Main 将对应角色的 Markdown 正文与本次输入、验收条件一起写进 Task 规格。正式 reviewer 各自收到同一冻结候选的独立只读快照和自己的角色说明。
+### Activity Flow (UML Activity Diagram)
 
-| 角色 | 接手时机 | 交回结果 |
+```mermaid
+flowchart TD
+    Start(["Request Received · $orca-redblue"]) --> EntryType{"Entry Mode"}
+
+    EntryType -->|"First-Time Setup / Preflight"| Preflight["Check repo rules, orca/codex/agy status, model catalogs, and isolation"]
+    Preflight --> PreflightReport(["Read-Only Preflight Report · No Run or Task Created"])
+
+    EntryType -->|"Temporary Project Cleanup"| CleanupOnly["Run cleanup_projects.py to preview and verify ownership"]
+    CleanupOnly --> CleanupEnd(["Delete or hide temporary projects and re-verify state"])
+
+    EntryType -->|"Resume Existing Run"| Resume["Reconcile Tasks, Workers, and receipts via run_id"]
+    Resume --> ResumeGate{"Incomplete Gate"}
+    ResumeGate -->|"Plan Gate Open"| PlanGroup1
+    ResumeGate -->|"Code Gate Open"| CodeGroup1
+    ResumeGate -->|"Delivery Only"| Collect8
+
+    EntryType -->|"New Development Request"| RiskAssess["Risk Classification · check_review_risk.py & 6 business risk facts"]
+    RiskAssess --> RouteChoice{"Select Execution Path"}
+
+    RouteChoice -->|"Direct Implementation"| DirectWork["Current agent picks Sol medium / high / xhigh by complexity & edits/tests"]
+    DirectWork --> DirectVerify["Verify from normal entry points"]
+    DirectVerify --> DirectDone(["Commit, push, and deliver per authorization"])
+
+    RouteChoice -->|"Local Review"| LocalRev["Start isolated read-only session · Prefer AGY Orchestrator"]
+    LocalRev --> MainVerifyLocal["Main verifies findings, fixes issues, and validates from entry points"]
+    MainVerifyLocal --> LocalDone(["Commit, push, and deliver per authorization"])
+
+    RouteChoice -->|"Formal Red-Blue"| RunCreate["Create dedicated Run · record checkpoint, baseline, and notification auth"]
+    RunCreate --> PlanGate
+
+    subgraph PlanGate["Plan Stage (Plan Gate)"]
+        PlanAuthor["Plan Author · Codex review model max writes plan"] --> FreezePlan["Main freezes plan candidate_id & isolated read-only snapshots"]
+        FreezePlan --> PlanGroup1["Group 1 Parallel Blind Review · Gemini Red & Gemini Blue (agy)"]
+        PlanGroup1 --> PlanG1Check{"Both bound to same ID and PASS?"}
+        PlanG1Check -->|"AGY Quota / BLOCKED"| PlanG1Recover["Switch AGY account & retry single task, or hold BLOCKED"]
+        PlanG1Recover --> PlanG1Wait(["Blocked Pending Recovery"])
+        PlanG1Check -->|"Verified CHANGES_REQUIRED"| PlanRework["Plan Author reworks & freezes new candidate_id"]
+        PlanRework --> FreezePlan
+        PlanG1Check -->|"Yes · Dual PASS"| PlanGroup2["Group 2 Parallel Blind Review · Astra Red & Astra Blue (Codex max)"]
+        PlanGroup2 --> PlanG2Check{"Both PASS with no open findings?"}
+        PlanG2Check -->|"BLOCKED / Missing Evidence"| PlanG2Blocked(["Preserve state & verified receipts · BLOCKED"])
+        PlanG2Check -->|"Verified CHANGES_REQUIRED"| PlanRework
+        PlanG2Check -->|"Yes · All 4 Plan PASS"| PlanApproved["Lock approved Plan ID"]
+    end
+
+    PlanApproved --> CodeGate
+
+    subgraph CodeGate["Code Stage (Code Gate)"]
+        CodeImpl["Implementer · Codex impl model max builds, tests & groups module commits in child worktree"] --> CodeRisk["Code Patch Risk Re-check · check_review_risk.py --stage code"]
+        CodeRisk --> FreezeCode["Main freezes code candidate_id, patch & sanitized test evidence"]
+        FreezeCode --> CodeGroup1["Group 1 Parallel Blind Review · Gemini Red & Gemini Blue (agy)"]
+        CodeGroup1 --> CodeG1Check{"Both bound to same ID and PASS?"}
+        CodeG1Check -->|"AGY Quota / BLOCKED"| CodeG1Recover["Switch AGY account & retry single task, or hold BLOCKED"]
+        CodeG1Recover --> CodeG1Wait(["Blocked Pending Recovery"])
+        CodeG1Check -->|"Verified CHANGES_REQUIRED"| ScopeChanged1{"Plan or acceptance changed?"}
+        ScopeChanged1 -->|"Yes"| PlanRework
+        ScopeChanged1 -->|"No"| CodeRework["Implementer reworks & re-runs required tests"]
+        CodeRework --> CodeRisk
+        CodeG1Check -->|"Yes · Dual PASS"| CodeGroup2["Group 2 Parallel Blind Review · Astra Red & Astra Blue (Codex max)"]
+        CodeGroup2 --> CodeG2Check{"Both PASS with no open findings?"}
+        CodeG2Check -->|"BLOCKED / Missing Evidence"| CodeG2Blocked(["Preserve state & verified receipts · BLOCKED"])
+        CodeG2Check -->|"Verified CHANGES_REQUIRED"| ScopeChanged2{"Plan or acceptance changed?"}
+        ScopeChanged2 -->|"Yes"| PlanRework
+        ScopeChanged2 -->|"No"| CodeRework
+        CodeG2Check -->|"Yes · All 4 Code PASS"| CodeApproved["Code Sign-off Complete"]
+    end
+
+    CodeApproved --> Delivery
+
+    subgraph Delivery["Delivery & Closure"]
+        Collect8["Verify all 8 matching Plan + Code PASS receipts & final test evidence"] --> Publish["Inspect per-module commits & integrate/push to business branch via publish_round.py"]
+        Publish --> StopCmds["Stop stage background commands & worker-release"]
+        StopCmds --> Notify["Deduplicate by run_id & send authorized notification (or Main preview only)"]
+        Notify --> CleanTemp["Clean up unused temporary Orca projects"]
+    end
+
+    CleanTemp --> Delivered(["Delivered & Closed"])
+```
+
+### Formal Red-Blue Multi-Agent Sequence (UML Sequence Diagram)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor User as User
+    participant Main as Orca Main (Codex)
+    participant Author as Plan Author / Implementer (Codex)
+    participant GRed as Gemini Red (agy)
+    participant GBlue as Gemini Blue (agy)
+    participant ARed as Astra Red (Codex max)
+    participant ABlue as Astra Blue (Codex max)
+    participant Repo as Target Repo / Remote / Notifier
+
+    User->>Main: Submit request, acceptance criteria & constraints ($orca-redblue)
+    Main->>Main: Run risk check (check_review_risk.py) & orca run-create
+
+    rect rgba(59, 130, 246, 0.08)
+        Note over Main,ABlue: Plan Stage (Plan Gate)
+        Main->>Author: Dispatch Plan task (review model max)
+        Author-->>Main: Return complete plan draft
+        Main->>Main: Freeze plan candidate_id & isolated read-only snapshots
+
+        par Group 1 Parallel Blind Review (Plan)
+            Main->>GRed: Read-only snapshot + Gemini Red instructions
+            Main->>GBlue: Read-only snapshot + Gemini Blue instructions
+        end
+        GRed-->>Main: Plan receipt (counterexamples / failure paths / verdict)
+        GBlue-->>Main: Plan receipt (itemized acceptance check / verdict)
+
+        alt AGY quota exhausted or not dual PASS
+            Main->>Main: Switch AGY account & retry on quota error, or rework plan & restart Group 1 with new candidate_id
+        else Both Gemini receipts PASS on same ID
+            par Group 2 Parallel Blind Review (Plan)
+                Main->>ARed: Same read-only snapshot + Astra Red instructions
+                Main->>ABlue: Same read-only snapshot + Astra Blue instructions
+            end
+            ARed-->>Main: Independent Plan review receipt
+            ABlue-->>Main: Independent Plan review receipt
+            Note over Main: Lock approved Plan ID only when all 4 PASS — verified defects trigger rework & full 4-way re-review
+        end
+    end
+
+    rect rgba(16, 185, 129, 0.08)
+        Note over Main,Repo: Code Stage & Delivery (Code Gate & Closure)
+        Main->>Author: Dispatch Implementation task (impl model max · child worktree)
+        Author-->>Main: Return module-grouped commits & test evidence
+        Main->>Main: Re-check code risk (--stage code), verify entry points & freeze code candidate_id
+
+        par Group 1 Parallel Blind Review (Code)
+            Main->>GRed: Frozen patch + sanitized tests + Gemini Red instructions
+            Main->>GBlue: Frozen patch + sanitized tests + Gemini Blue instructions
+        end
+        GRed-->>Main: Code receipt (counterexamples / regressions / verdict)
+        GBlue-->>Main: Code receipt (entry points / evidence check / verdict)
+
+        alt Not dual PASS (quota error or verified defect)
+            Main->>Main: Retry AGY on quota, route code rework to Implementer (or Plan Gate if scope changed) & restart from Gemini
+        else Both Gemini receipts PASS on same ID
+            par Group 2 Parallel Blind Review (Code)
+                Main->>ARed: Same frozen code package + Astra Red instructions
+                Main->>ABlue: Same frozen code package + Astra Blue instructions
+            end
+            ARed-->>Main: Independent Code review receipt
+            ABlue-->>Main: Independent Code review receipt
+        end
+
+        Main->>Main: Reconcile all 8 matching Plan + Code PASS receipts & final test runs
+        Main->>Repo: Verify module commits & integrate/push via publish_round.py
+        Main->>Main: Terminate stage background commands, worker-release & cleanup temp projects
+        Main->>Repo: Deduplicate by run_id & send authorized completion notice (or Main preview)
+        Main-->>User: Deliver final candidate, commit SHAs, test results & notice status
+    end
+```
+
+## Model Selection Priority Order
+
+### Global Precedence (Highest to Lowest)
+
+1. **P1 · Existing Run Contracts & Explicit Overrides**: When resuming an existing Run, strictly preserve the roles, order, providers, models, and reasoning effort recorded when that Run was created. For new requests, explicit workflow, reviewer, or model requirements from the user or target repository take precedence.
+2. **P2 · Risk Classification & Fail-Safe Escalation**: Both before Plan dispatch (`plan`) and when freezing Code (`code`), verify the 6 business risk facts and run `check_review_risk.py`. Any triggered risk signal, 2+ confirmed rework rounds on the same issue, missing/unknown risk facts, or script exit code `2` classifies the candidate as `elevated` (escalate only, never downgrade).
+3. **P3 · Path- and Role-Based Baseline Priority**: Apply the ordered model, effort tier, and fallback rules in the matrix below.
+4. **P4 · Hard Route Verification & No Silent Substitution**: Before dispatching, statically verify catalogs/config (`codex debug models --bundled`, `agy models`, API model catalogs, non-sensitive config) and match actual request receipts to the expected provider, model, and effort tier (session titles, model self-reports, and `--model` flags alone are insufficient proof). Mismatches or unverifiable routes mark the affected gate `BLOCKED`; **silent cross-model or cross-family substitution is forbidden**.
+5. **P5 · Downgrades Restricted to Offline Blind Evaluation**: Lowering tiers or reducing reviewer seats may only be tested offline with same-candidate data in [Route Evaluation (zh-CN)](.agents/skills/orca-redblue/references/route-evaluation.md) and takes effect only for newly adopted Runs.
+
+### Priority Matrix by Execution Path & Role
+
+| Path / Role | Priority Order & Model Tiers | Conditions & Fallback Boundaries |
 | --- | --- | --- |
-| [Orca Main](.agents/skills/orca-redblue/references/agents/main.md) | 收到开发需求或续跑交接 | 风险决策、证据裁定和交付记录。 |
-| [方案作者](.agents/skills/orca-redblue/references/agents/planner.md) | 完整红蓝的方案阶段与方案返修 | 可冻结、可验收的方案。 |
-| [实现者](.agents/skills/orca-redblue/references/agents/implementer.md) | 方案签审通过后与代码返修 | 改动、模块分组和对应的验证结果。 |
-| [局部复核 reviewer](.agents/skills/orca-redblue/references/agents/local-reviewer.md) | 一个具体风险需要独立判断 | 针对该问题的可核实发现。 |
-| [Gemini 红方](.agents/skills/orca-redblue/references/agents/gemini-red.md) | 方案或代码候选进入第一组签审 | 反例、失效路径、回归及带证据的结论。 |
-| [Gemini 蓝方](.agents/skills/orca-redblue/references/agents/gemini-blue.md) | 与 Gemini 红方并行 | 验收条件和证据的逐项核对及结论。 |
-| [Astra 红方](.agents/skills/orca-redblue/references/agents/astra-red.md) | 同一候选的两份 Gemini 回执通过后 | 独立复核反例、失效路径和回归。 |
-| [Astra 蓝方](.agents/skills/orca-redblue/references/agents/astra-blue.md) | 与 Astra 红方并行 | 独立复核验收条件、实际入口和证据。 |
-| [简单执行](.agents/skills/orca-redblue/references/agents/simple-execution.md) | 有可用脚本或范围明确的机械子任务 | 摘要、字段核对或计数及其来源。 |
+| Direct Implementation (Codex / Sol) | 1. Localized styling, copy, or single-point fix → `Sol medium`<br>2. Standard planning & implementation → `Sol high`<br>3. Identified complex or high-risk implementation → `Sol xhigh` | Choose effort by task complexity and risk; escalate to `xhigh`, Local Review, or Formal Red-Blue if complexity exceeds expectations. |
+| Local Review (Local Reviewer) | 1. **Primary**: Google official `agy` **Orchestrator** (new read-only session; when planner model is selectable, start at `Neon Medium` and escalate to `Neon High` for complex state reasoning; verify via `agy models`)<br>2. **Secondary Fallback**: A new independent read-only session (may use the same model as the implementer) | Secondary fallback applies **only** when AGY Orchestrator is unavailable and no specific reviewer was mandated; state actual reviewer and verification in delivery. **Never** use this fallback to replace Gemini in Formal Red-Blue. |
+| Formal Red-Blue · Main & Plan Author / Rework | Native Codex · `<review model>` · `max` | Verified at deployment and locked into Run checkpoints; never downgraded mid-Run. |
+| Formal Red-Blue · Group 1 (Gemini Red / Blue) | Google official `agy` → actual available **Gemini** under an authorized account (two parallel blind reviewers) | Both must return `PASS` bound to the same `candidate_id` before Group 2 starts. On quota exhaustion, switch AGY accounts per policy; never silently swap to a non-Gemini family. |
+| Formal Red-Blue · Group 2 (Astra Red / Blue) | Native Codex · deployment-specified **Astra** model · `max` | Starts only after Group 1 dual `PASS`; reads only the frozen original package, never Group 1 reports. |
+| Formal Red-Blue · Implementer & Code Rework | Native Codex · `<implementation model>` · `max` | Consumes only an approved Plan ID; the implementer must never sign off its own code. |
+| Simple Execution (Mechanical Subtasks) | 1. **Deterministic local scripts first** (`check_review_risk.py`, `check_acceptance.py`, `agy_quota.py`, `publish_round.py`, `cleanup_projects.py`)<br>2. **Scoped text understanding** → deployment-available `Sol low` (`Sol medium` for routine summaries only when tool triage already exists)<br>3. **Authorized API calls** → deployment-chosen OpenAI API provider & actual model selector | Prefer zero-LLM scripts whenever possible; on OpenAI API failure, fall back to Native Codex per the failover order below. |
 
-各角色的 provider、模型与档位按实际部署和 Run 约定核对。[正式角色与路由](.agents/skills/orca-redblue/references/formal-review.md#角色与路由)
+### AGY Account Selection & OpenAI API Failover Priority
 
-## 参考
+- **AGY Account Selection Order** (see [AGY Accounts & Task Restart (zh-CN)](.agents/skills/orca-redblue/references/agy-accounts.md)):
+  1. If the currently logged-in official `agy` account is in the deployer's authorized list and **every applicable window** (e.g., `5h` and `weekly`) for the target Gemini pool has remaining quota `> 0` → **reuse it first**.
+  2. Otherwise, pick the next authorized account in list order whose applicable windows are all `> 0`, and re-verify identity and quota in the worker's actual launcher context (`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`).
+  3. If no authorized account has available quota → preserve the candidate and open gate, and mark `BLOCKED`.
+- **OpenAI API Failover Order** (see [OpenAI API Exception Recovery (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md#openai-api-异常恢复)):
+  1. When an OpenAI API task hits quota exhaustion, rate limits, connection drops, or server errors, first reconcile existing receipts and remote state to confirm the previous attempt ended or is isolated.
+  2. Default to switching back to **Native Codex** via a new Dispatch under the **same Run and Task**, keeping the exact required model and effort tier.
+  3. If Native Codex cannot run the required model/effort or remains unavailable → preserve completed work and mark the task `BLOCKED`.
 
-- 路由选择和本地风险检查。[风险分级](.agents/skills/orca-redblue/references/risk-routing.md)
-- 正式 Gemini 审查的额度核对和任务重启。[AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)
-- 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.md)
-- 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)
+### Offline Route Evaluation Downgrade Order
+
+Only when explicitly running [Same-Candidate Route Evaluation (zh-CN)](.agents/skills/orca-redblue/references/route-evaluation.md) may alternatives be compared in this strict sequence (never adopted without verified parity):
+
+1. Sample `risk = standard` candidates and first compare changing only Codex Blue from `Astra max` to `Sol high`.
+2. Only after `Sol high` is independently validated on standard implementations, evaluate `Sol xhigh` as the standard code Red reviewer.
+3. Whenever implementation itself uses `Sol xhigh` or `max`, **retain strong `Astra` Red review**.
+
+## Agents Overview
+
+The repository root `agents/` symlink points to the role directory packaged inside the skill. When dispatching, Main includes the corresponding role Markdown body along with the current inputs and acceptance criteria in the Task specification. Formal reviewers each receive an independent read-only snapshot of the same frozen candidate and their own role specification.
+
+| Role | When It Takes Over | Output Returned |
+| --- | --- | --- |
+| [Orca Main](.agents/skills/orca-redblue/references/agents/main.md) | Receiving a development request or Run resume handoff | Risk decision, evidence adjudication, and delivery record. |
+| [Plan Author](.agents/skills/orca-redblue/references/agents/planner.md) | Plan stage and plan rework in Formal Red-Blue | Freezable, verifiable implementation plan. |
+| [Implementer](.agents/skills/orca-redblue/references/agents/implementer.md) | After Plan sign-off and during code rework | Code changes, module-grouped commits, and test results. |
+| [Local Reviewer](.agents/skills/orca-redblue/references/agents/local-reviewer.md) | When one specific risk needs independent judgment | Verifiable findings focused on the assigned question. |
+| [Gemini Red](.agents/skills/orca-redblue/references/agents/gemini-red.md) | Plan or Code candidate enters Group 1 review | Counterexamples, failure paths, regressions, and evidence-backed verdict. |
+| [Gemini Blue](.agents/skills/orca-redblue/references/agents/gemini-blue.md) | Parallel with Gemini Red | Itemized verification of acceptance criteria & evidence, plus verdict. |
+| [Astra Red](.agents/skills/orca-redblue/references/agents/astra-red.md) | After both Gemini receipts pass on the same candidate | Independent review of counterexamples, failure paths, and regressions. |
+| [Astra Blue](.agents/skills/orca-redblue/references/agents/astra-blue.md) | Parallel with Astra Red | Independent verification of acceptance criteria, real entry points, and evidence. |
+| [Simple Execution](.agents/skills/orca-redblue/references/agents/simple-execution.md) | Deterministic scripts or well-scoped mechanical subtasks | Summaries, field checks, or counts with exact sources. |
+
+Verify each role's provider, model, and effort tier against your deployment and Run agreement: [Formal Roles & Routing (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md#角色与路由).
+
+## References
+
+- Route selection and local risk checks: [Risk Routing (zh-CN)](.agents/skills/orca-redblue/references/risk-routing.md)
+- Quota checks and task restarts for formal Gemini review: [AGY Accounts & Task Restart (zh-CN)](.agents/skills/orca-redblue/references/agy-accounts.md)
+- Finding verification, rework dispatch, and round-by-round archival: [Iteration History (zh-CN)](.agents/skills/orca-redblue/references/iteration-history.md)
+- Same-candidate comparison of review configurations: [Route Evaluation (zh-CN)](.agents/skills/orca-redblue/references/route-evaluation.md)
+- Inventory, hiding, and deregistration of temporary Orca review projects: [Project Cleanup (zh-CN)](.agents/skills/orca-redblue/references/project-cleanup.md)
