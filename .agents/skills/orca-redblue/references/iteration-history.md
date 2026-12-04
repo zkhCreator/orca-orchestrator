@@ -26,7 +26,7 @@ Run `python3 scripts/check_acceptance.py expectations.json observed.json`. All m
 
 ## Verifying Review Leads
 
-First rewrite each lead into a decidable question stating candidate, entry point, initial state, trigger order, expected result, and observation point. Main checks raw records for that exact condition first; if lacking, Main verifies directly in the same round or dispatches a verification Task inside the original Run. Collect runtime behavior from the corresponding app, API, or data read/write entry point. For static facts such as whether a file ships in a build, inspect the candidate's full build artifacts directly. Preserve exact commands, named test cases, or inspectable artifact paths so the next person can verify the result.
+First rewrite each lead into a decidable question stating candidate, entry point, initial state, trigger order, expected result, and observation point. Main checks raw records for that exact condition. Collect missing facts through a targeted verification Task inside the original Run. Route material evidence conflicts and complex interpretations through [Complex Adjudication](formal-review.md#complex-adjudication). Collect runtime behavior from the corresponding app, API, or data read/write entry point. For static facts such as whether a file ships in a build, inspect the candidate's full build artifacts directly. Preserve exact commands, named test cases, or inspectable artifact paths so the next person can verify the result.
 
 | Verification Result | How to Rule |
 | --- | --- |

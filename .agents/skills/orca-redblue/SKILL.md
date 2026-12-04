@@ -15,7 +15,7 @@ Main determines the acceptance scope from the original requirements and reposito
 - When a specific risk warrants independent judgment before or during implementation, use **Local Review**, delegating only that question to [one reviewer](#local-review). Other independently verifiable work may continue.
 - When the user explicitly requests Formal Red-Blue, the repository mandates it, or picking the wrong critical design would cause hard-to-recover consequences and truly requires independent plan review before implementation, follow the [Formal Red-Blue Flow](references/formal-review.md).
 
-Both Direct Implementation and Local Review stay within the current task. Only new requests entering Formal Red-Blue create a Run. Candidate summaries, receipt fields, counts, and deduplication are delegated to scripts first, while Main verifies business evidence and adjudicates. Every path follows the target repository's Git, credential, acceptance, and mandated sign-off rules. Commits, pushes, and external notifications proceed according to the current authorization.
+Both Direct Implementation and Local Review stay within the current task. Only new requests entering Formal Red-Blue create a Run. For new formal Runs, Sol `medium` is the default Main for intake, dispatch, receipt handling, and gate progression. Use scripts for mechanical checks and dispatch complex evidence decisions to a [separate `max` session](references/formal-review.md#complex-adjudication) under the same Run. Every path follows the target repository's Git, credential, acceptance, and mandated sign-off rules. Commits, pushes, and external notifications proceed according to the current authorization.
 
 ## Local Review
 

@@ -18,7 +18,7 @@
 | 局部复核 | 有一个值得独立判断的具体风险 | Main 优先交给 AGY Orchestrator 只读复核，核实结论并完成交付。 |
 | 完整红蓝 | 用户或仓库要求完整签审，或关键方案需要独立审查 | 方案四方通过后才能实现，代码完成必要测试和四方签审后才能交付。 |
 
-完整红蓝的方案和代码阶段各自先并行派 Gemini 红、蓝方，两份回执均对同一候选明确给出 `PASS` 后，再并行派 Astra 红、蓝方。Main 核实证据并裁定是否放行。返修产生新候选时，从 Gemini 红、蓝方重新签审。
+新的完整红蓝 Run 默认由 **Sol `medium`** 担任 Main，负责派工、收回执和推进门禁。复杂证据问题交给同一 Run 内[独立的 `max` 会话](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication)。方案和代码阶段各自先并行派 Gemini 红、蓝方。同一候选的两份回执均为 `PASS` 且阻塞疑点结清后，再并行派 Astra 红、蓝方。返修产生新候选时，从 Gemini 红、蓝方重新签审。
 
 ## 全链路 UML
 
@@ -51,20 +51,25 @@ flowchart TD
     LocalRev --> MainVerifyLocal["Main 核实复核结论、修复并从入口验证"]
     MainVerifyLocal --> LocalDone(["按授权提交、推送并交付"])
 
-    RouteChoice -->|"完整红蓝"| RunCreate["新建独立 Run · 登记检查点、基线与通知授权"]
+    RouteChoice -->|"完整红蓝"| RunCreate["Main · Sol medium · 创建 Run 并记录路由、基线与通知授权"]
     RunCreate --> PlanGate
 
     subgraph PlanGate["方案阶段（Plan Gate）"]
         PlanAuthor["方案作者 · Codex 审查模型 max 产出方案"] --> FreezePlan["Main 冻结方案 candidate_id 与隔离只读快照"]
         FreezePlan --> PlanGroup1["第一组并行盲审 · Gemini 红方 & Gemini 蓝方 (agy)"]
         PlanGroup1 --> PlanG1Check{"双份回执绑定同 ID 且均为 PASS？"}
-        PlanG1Check -->|"AGY 限额 / BLOCKED"| PlanG1Recover["按 AGY 规则换号重启单侧 Task 或保留阻塞"]
+        PlanG1Check -->|"AGY 限额"| PlanG1Recover["按 AGY 规则换号重启单侧 Task 或保留阻塞"]
+        PlanG1Check -->|"缺证据"| PlanEvidence["派发针对性验证 · 暂停当前门禁"]
+        PlanG1Check -->|"复杂冲突"| PlanAdjudication["另开 max 会话裁决 · 暂停当前门禁"]
+        PlanG1Check -->|"其他阻塞"| PlanG2Blocked
         PlanG1Recover --> PlanG1Wait(["阻断等待恢复"])
         PlanG1Check -->|"经 Main 核实的 CHANGES_REQUIRED"| PlanRework["方案作者返修并生成新 candidate_id"]
         PlanRework --> FreezePlan
         PlanG1Check -->|"是 · 双 PASS"| PlanGroup2["第二组并行盲审 · Astra 红方 & Astra 蓝方 (Codex max)"]
         PlanGroup2 --> PlanG2Check{"双份回执均为 PASS 且无未解决发现？"}
-        PlanG2Check -->|"BLOCKED / 缺证据"| PlanG2Blocked(["保留现场与已核实回执 · BLOCKED"])
+        PlanG2Check -->|"缺证据"| PlanEvidence
+        PlanG2Check -->|"复杂冲突"| PlanAdjudication
+        PlanG2Check -->|"其他阻塞"| PlanG2Blocked(["保留现场与已核实回执 · BLOCKED"])
         PlanG2Check -->|"经 Main 核实的 CHANGES_REQUIRED"| PlanRework
         PlanG2Check -->|"是 · 方案四方通过"| PlanApproved["锁定已批准方案 ID"]
     end
@@ -76,7 +81,10 @@ flowchart TD
         CodeRisk --> FreezeCode["Main 冻结代码 candidate_id、补丁与脱敏测试证据"]
         FreezeCode --> CodeGroup1["第一组并行盲审 · Gemini 红方 & Gemini 蓝方 (agy)"]
         CodeGroup1 --> CodeG1Check{"双份回执绑定同 ID 且均为 PASS？"}
-        CodeG1Check -->|"AGY 限额 / BLOCKED"| CodeG1Recover["按 AGY 规则换号重启单侧 Task 或保留阻塞"]
+        CodeG1Check -->|"AGY 限额"| CodeG1Recover["按 AGY 规则换号重启单侧 Task 或保留阻塞"]
+        CodeG1Check -->|"缺证据"| CodeEvidence["派发针对性验证 · 暂停当前门禁"]
+        CodeG1Check -->|"复杂冲突"| CodeAdjudication["另开 max 会话裁决 · 暂停当前门禁"]
+        CodeG1Check -->|"其他阻塞"| CodeG2Blocked
         CodeG1Recover --> CodeG1Wait(["阻断等待恢复"])
         CodeG1Check -->|"经 Main 核实的 CHANGES_REQUIRED"| ScopeChanged1{"方案或验收有变？"}
         ScopeChanged1 -->|"是"| PlanRework
@@ -84,7 +92,9 @@ flowchart TD
         CodeRework --> CodeRisk
         CodeG1Check -->|"是 · 双 PASS"| CodeGroup2["第二组并行盲审 · Astra 红方 & Astra 蓝方 (Codex max)"]
         CodeGroup2 --> CodeG2Check{"双份回执均为 PASS 且无未解决发现？"}
-        CodeG2Check -->|"BLOCKED / 缺证据"| CodeG2Blocked(["保留现场与已核实回执 · BLOCKED"])
+        CodeG2Check -->|"缺证据"| CodeEvidence
+        CodeG2Check -->|"复杂冲突"| CodeAdjudication
+        CodeG2Check -->|"其他阻塞"| CodeG2Blocked(["保留现场与已核实回执 · BLOCKED"])
         CodeG2Check -->|"经 Main 核实的 CHANGES_REQUIRED"| ScopeChanged2{"方案或验收有变？"}
         ScopeChanged2 -->|"是"| PlanRework
         ScopeChanged2 -->|"否"| CodeRework
@@ -109,12 +119,13 @@ flowchart TD
 sequenceDiagram
     autonumber
     actor User as 用户
-    participant Main as Orca Main (Codex)
+    participant Main as Orca Main (Sol medium)
     participant Author as 方案作者 / 实现者 (Codex)
     participant GRed as Gemini 红方 (agy)
     participant GBlue as Gemini 蓝方 (agy)
     participant ARed as Astra 红方 (Codex max)
     participant ABlue as Astra 蓝方 (Codex max)
+    participant Judge as 复杂裁决 (Codex max)
     participant Repo as 业务仓库 / 远端 / 通知
 
     User->>Main: 提交需求、验收条件与约束 ($orca-redblue)
@@ -133,16 +144,23 @@ sequenceDiagram
         GRed-->>Main: 方案回执（反例 / 失效路径 / 结论）
         GBlue-->>Main: 方案回执（逐项验收核对 / 结论）
 
-        alt 出现 AGY 限额或未全 PASS
-            Main->>Main: 限额时按授权列表换号重启受影响侧；已核实缺陷交方案作者返修并从第一组重审
-        else 双 Gemini 均对同 ID 给出 PASS
+        alt AGY 限额
+            Main->>Main: 按 AGY 规则恢复受影响的任务
+        else 确认违反验收条件
+            Main->>Author: 返修方案并对新候选重审
+        else 缺证据或其他阻塞
+            Main->>Main: 暂停门禁，按需派发针对性验证
+        else 复杂证据冲突待裁决
+            Main->>Judge: 为当前方案候选另开只读裁决任务
+            Judge-->>Main: 返回对应疑点的裁决和原始证据
+        else 双 Gemini 均对同一候选给出 PASS 且阻塞已结清
             par 第二组并行盲审（方案）
                 Main->>ARed: 同一只读快照 + Astra 红方职责
                 Main->>ABlue: 同一只读快照 + Astra 蓝方职责
             end
             ARed-->>Main: 方案独立复核回执
             ABlue-->>Main: 方案独立复核回执
-            Note over Main: 四方均 PASS 后锁定已批准方案 ID；任一核实缺陷均退回返修并重启全四方签审
+            Note over Main: Astra 的疑点和缺陷按同样流程处理。四方回执匹配且阻塞结清后锁定方案 ID。
         end
     end
 
@@ -159,22 +177,32 @@ sequenceDiagram
         GRed-->>Main: 代码回执（反例 / 回归 / 结论）
         GBlue-->>Main: 代码回执（入口 / 证据核对 / 结论）
 
-        alt 未全 PASS（限额或已核实缺陷）
-            Main->>Main: 限额按 AGY 规则重启；缺陷未改方案交实现者返修，改动方案则退回方案门；新候选从 Gemini 重审
-        else 双 Gemini 均对同 ID 给出 PASS
+        alt AGY 限额
+            Main->>Main: 按 AGY 规则恢复受影响的任务
+        else 确认违反验收条件
+            Main->>Author: 返修代码，范围变化时回到方案门
+        else 缺证据或其他阻塞
+            Main->>Main: 暂停门禁，按需派发针对性验证
+        else 复杂证据冲突待裁决
+            Main->>Judge: 为当前代码候选另开只读裁决任务
+            Judge-->>Main: 返回对应疑点的裁决和原始证据
+        else 双 Gemini 均对同一候选给出 PASS 且阻塞已结清
             par 第二组并行盲审（代码）
                 Main->>ARed: 同一冻结代码包 + Astra 红方职责
                 Main->>ABlue: 同一冻结代码包 + Astra 蓝方职责
             end
             ARed-->>Main: 代码独立复核回执
             ABlue-->>Main: 代码独立复核回执
+            Note over Main: Astra 的疑点和缺陷按同样流程处理。
         end
 
-        Main->>Main: 核对方案与代码共 8 份匹配 PASS 及最终测试结果
-        Main->>Repo: 按模块提交核对并经 publish_round.py 合入推送
-        Main->>Main: 停止阶段后台命令、worker-release、清理临时项目
-        Main->>Repo: 按 run_id 去重发送授权通知（或仅 Main 预览）
-        Main-->>User: 交付最终候选、提交记录、验证结果与通知状态
+        opt 方案与代码均通过，且必要测试匹配最终候选
+            Main->>Main: 核对方案与代码共 8 份匹配 PASS 及最终测试结果
+            Main->>Repo: 按模块提交核对并经 publish_round.py 合入推送
+            Main->>Main: 停止阶段后台命令、worker-release、清理临时项目
+            Main->>Repo: 按 run_id 去重发送授权通知（或仅 Main 预览）
+            Main-->>User: 交付最终候选、提交记录、验证结果与通知状态
+        end
     end
 ```
 
@@ -186,7 +214,7 @@ sequenceDiagram
 2. **P2 · 风险分级与失败保守升档**：派工前（`plan`）与冻结代码时（`code`）均须核对 6 项业务风险事实并运行 `check_review_risk.py`。命中任一敏感信号、同问题实测返修达 2 轮、资料缺失/未知，或脚本返回退出码 `2` 时，一律按 `elevated` 处理（只升不降）。
 3. **P3 · 按执行路径与角色的基线优先级**：遵循下表定义的默认模型、档位与降级顺序。
 4. **P4 · 路由硬核验与禁止静默替换**：派工前静态核对（`codex debug models --bundled`、`agy models`、API 目录、非敏感配置）与实际请求回执须与预期路由一致（会话标题、模型自述及 `--model` 入参均不足以作证）。出现不符或无法核实时，受影响门禁标记为 `BLOCKED`，**禁止静默跨模型或跨模型族替换**。
-5. **P5 · 降档仅限离线盲测验证**：正式流程的降档或减少席位必须先在[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)中以同候选数据验证无质量退化，且调整仅对明确采纳的新 Run 生效。
+5. **P5 · 评审降档或减席先做离线盲测**。在[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)中用同候选数据验证质量后，新 Run 才能采用调整后的评审配置。
 
 ### 按执行路径与角色的模型及档位优先级
 
@@ -194,7 +222,9 @@ sequenceDiagram
 | --- | --- | --- |
 | 直接实现（Codex / Sol） | 1. 局部样式、文案或单点修复 → `Sol medium`<br>2. 常规方案与实现 → `Sol high`<br>3. 已识别的复杂实现或高风险改动 → `Sol xhigh` | 按改动复杂度与风险选择档位；发现超出当前档位驾驭范围时升级至 `xhigh` 或转入局部复核 / 完整红蓝。 |
 | 局部复核（Local Reviewer） | 1. **首选**：Google 官方 `agy` 的 **Orchestrator**（独立只读会话；规划模型可选时从 `Neon Medium` 起步，推演复杂状态升至 `Neon High`，用 `agy models` 核对）<br>2. **次选兜底**：新的独立只读会话（允许与实现者同模型） | 仅在 AGY Orchestrator 不可用且无指定 reviewer 时使用次选；交付时须注明实际 reviewer 与核实结果。正式红蓝中的 Gemini 席位**不得**用本条兜底。 |
-| 完整红蓝 · Main 与方案作者 / 返修 | 原生 Codex · `<审查模型>` · `max` | 由部署环境核定审查模型并锁入 Run 检查点，全程不降档。 |
+| 完整红蓝 · Main | 原生 Codex · Sol · `medium` | 协调新 Run，负责门禁决定。 |
+| 完整红蓝 · 方案作者 / 返修 | 原生 Codex · `<审查模型>` · `max` | 独立会话编写和修订方案。 |
+| 完整红蓝 · 复杂裁决 | 原生 Codex · `<审查模型>` · `max` | 遇到未解决的具体证据问题，另开只读会话核查并回报。 |
 | 完整红蓝 · 第一组（Gemini 红 / 蓝） | Google 官方 `agy` → 授权账号下实际可用的 **Gemini**（两位并行盲审） | 必须先取得两份绑定同 `candidate_id` 的 `PASS` 才放行第二组；遇限额仅按 AGY 选号规则换号重试，禁止静默切至非 Gemini 模型。 |
 | 完整红蓝 · 第二组（Astra 红 / 蓝） | 原生 Codex · 部署指定的 **Astra** 型号 · `max` | 仅在第一组双 `PASS` 后启动，独立复核冻结原始材料，不读第一组报告。 |
 | 完整红蓝 · 实现与代码返修 | 原生 Codex · `<实现模型>` · `max` | 仅消费已批准方案 ID；实现者不得签审自己的代码。 |
@@ -225,7 +255,8 @@ sequenceDiagram
 
 | 角色 | 接手时机 | 交回结果 |
 | --- | --- | --- |
-| [Orca Main](.agents/skills/orca-redblue/references/agents/main.md) | 收到开发需求或续跑交接 | 风险决策、证据裁定和交付记录。 |
+| [Orca Main](.agents/skills/orca-redblue/references/agents/main.md) | 收到开发需求或续跑交接 | 派工、回执核对、门禁决定和交付记录。 |
+| [复杂裁决](.agents/skills/orca-redblue/references/agents/adjudicator.md) | 正式 Run 中需要解决影响验收的疑难证据问题 | 对应候选和疑点的裁决、原始证据及待验证条件。 |
 | [方案作者](.agents/skills/orca-redblue/references/agents/planner.md) | 完整红蓝的方案阶段与方案返修 | 可冻结、可验收的方案。 |
 | [实现者](.agents/skills/orca-redblue/references/agents/implementer.md) | 方案签审通过后与代码返修 | 改动、模块分组和对应的验证结果。 |
 | [局部复核 reviewer](.agents/skills/orca-redblue/references/agents/local-reviewer.md) | 一个具体风险需要独立判断 | 针对该问题的可核实发现。 |
