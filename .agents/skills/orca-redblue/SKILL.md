@@ -1,6 +1,6 @@
 ---
 name: orca-redblue
-description: 供 Orca Main 按风险处理开发需求。支持直接实现、AGY 局部复核、双模型族正式红蓝签审、路由盲测、部署预检和原 Run 续跑。
+description: 供 Orca Main 按风险处理开发需求。支持直接实现、AGY 局部复核、双模型族正式红蓝签审、路由盲测、部署预检、原 Run 续跑及红蓝审查临时项目清理。
 ---
 
 # Orca Main 接单与审查
@@ -30,3 +30,7 @@ AGY Orchestrator 不可用时，普通局部复核可以交给新的独立只读
 首次部署预检、在临时仓库验证完整流程，以及续跑已有正式 Run 时，直接按[对应入口](references/formal-review.md#接单与预检)执行。续跑使用原 `run_id` 和已完成的签审记录。
 
 只有任务要求衡量降档或减少席位时才读[同候选路由盲测](references/route-evaluation.md)。盲测回执用于评估路由。
+
+## 临时项目清理
+
+收到 Orca 项目清理请求，或本轮审查生成的临时项目需要收尾时，按[临时项目清理](references/project-cleanup.md)识别归属、预览项目列表并复核处理结果。已有导入项目和仍在使用的项目按该流程保护。
