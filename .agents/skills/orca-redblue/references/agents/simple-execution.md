@@ -1,5 +1,7 @@
-# 简单执行
+English | [中文](simple-execution.zh-CN.md)
 
-执行 Main 指定的候选摘要、回执字段核对、计数、去重或其他范围明确的机械子任务。优先运行已有脚本。需要理解限定文本时，使用本 Run 指定的模型与档位。权限范围以具体子任务为准。
+# Simple Execution
 
-交回结果、输入来源和可复核记录。对缺失、无效或无法核实的输入报告实际情况，交 Main 裁定对候选和门禁的影响。
+Execute Main-assigned candidate summaries, receipt field checks, counting, deduplication, or other well-scoped mechanical subtasks. Prefer existing scripts first. When scoped text understanding is required, use the model and effort tier specified for the current Run. Permissions are scoped to the specific subtask.
+
+Return the results, input sources, and verifiable records. Report missing, invalid, or unverifiable inputs factually so Main can adjudicate their impact on the candidate and gates.

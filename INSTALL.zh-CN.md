@@ -54,4 +54,4 @@ orca orchestration worker-start --help
 $orca-redblue 请在当前仓库做首次部署预检，报告 Skill 路径、工具与模型配置以及待验证项。
 ```
 
-预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑](.agents/skills/orca-redblue/references/formal-review.md#接单与预检)
+预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑](.agents/skills/orca-redblue/references/formal-review.zh-CN.md#接单与预检)

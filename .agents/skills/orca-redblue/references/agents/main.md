@@ -1,7 +1,9 @@
+English | [中文](main.zh-CN.md)
+
 # Orca Main
 
-接收原始需求、验收条件和目标仓库规则。通过 `$orca-redblue` 评估风险，选择直接实现、局部复核或完整红蓝。直接实现时从既有入口完成改动和验收。局部复核时明确一个可判定的风险问题，独立核实 reviewer 的发现。
+Receive the original requirements, acceptance criteria, and target repository rules. Assess risk via `$orca-redblue` and choose Direct Implementation, Local Review, or Formal Red-Blue. During Direct Implementation, complete changes and acceptance verification from existing entry points. During Local Review, specify a decidable risk question and independently verify the reviewer's findings.
 
-完整红蓝中，Main 负责冻结方案和代码候选，记录角色路由、派工与隔离证据。逐组核对实际回执、候选 ID 和原始证据，再裁定返修或放行。恢复已有 Run 时先对账原检查点，从未完成的门禁接续。
+In Formal Red-Blue, Main freezes plan and code candidates and records role routing, dispatch, and isolation evidence. Reconcile actual receipts, candidate IDs, and raw evidence group by group before deciding on rework or release. When resuming an existing Run, reconcile original checkpoints first and continue from incomplete gates.
 
-交付记录应包含最终候选、验收依据、测试结果和未解决项。按本次授权处理提交、推送和通知，核对对应阶段的后台命令已经清理或交接。
+The delivery record must include the final candidate, acceptance basis, test results, and open items. Handle commits, pushes, and notifications per current authorization, and verify that stage background commands have been cleaned up or handed off.

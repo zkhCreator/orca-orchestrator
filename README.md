@@ -4,7 +4,7 @@ English | [中文](README.zh-CN.md)
 
 `orca-redblue` is a development and review skill for **Orca Main**. Main receives a request and routes it by risk into direct implementation, local review, or a full dual-model-family red-blue formal review.
 
-[Installation](INSTALL.md) · [Skill Entry (zh-CN)](.agents/skills/orca-redblue/SKILL.md) · [Formal Red-Blue Flow (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md)
+[Installation](INSTALL.md) · [Skill Entry](.agents/skills/orca-redblue/SKILL.md) · [Formal Red-Blue Flow](.agents/skills/orca-redblue/references/formal-review.md)
 
 ## Usage
 
@@ -184,7 +184,7 @@ sequenceDiagram
 2. **P2 · Risk Classification & Fail-Safe Escalation**: Both before Plan dispatch (`plan`) and when freezing Code (`code`), verify the 6 business risk facts and run `check_review_risk.py`. Any triggered risk signal, 2+ confirmed rework rounds on the same issue, missing/unknown risk facts, or script exit code `2` classifies the candidate as `elevated` (escalate only, never downgrade).
 3. **P3 · Path- and Role-Based Baseline Priority**: Apply the ordered model, effort tier, and fallback rules in the matrix below.
 4. **P4 · Hard Route Verification & No Silent Substitution**: Before dispatching, statically verify catalogs/config (`codex debug models --bundled`, `agy models`, API model catalogs, non-sensitive config) and match actual request receipts to the expected provider, model, and effort tier (session titles, model self-reports, and `--model` flags alone are insufficient proof). Mismatches or unverifiable routes mark the affected gate `BLOCKED`; **silent cross-model or cross-family substitution is forbidden**.
-5. **P5 · Downgrades Restricted to Offline Blind Evaluation**: Lowering tiers or reducing reviewer seats may only be tested offline with same-candidate data in [Route Evaluation (zh-CN)](.agents/skills/orca-redblue/references/route-evaluation.md) and takes effect only for newly adopted Runs.
+5. **P5 · Downgrades Restricted to Offline Blind Evaluation**: Lowering tiers or reducing reviewer seats may only be tested offline with same-candidate data in [Route Evaluation](.agents/skills/orca-redblue/references/route-evaluation.md) and takes effect only for newly adopted Runs.
 
 ### Priority Matrix by Execution Path & Role
 
@@ -200,18 +200,18 @@ sequenceDiagram
 
 ### AGY Account Selection & OpenAI API Failover Priority
 
-- **AGY Account Selection Order** (see [AGY Accounts & Task Restart (zh-CN)](.agents/skills/orca-redblue/references/agy-accounts.md)):
+- **AGY Account Selection Order** (see [AGY Accounts & Task Restart](.agents/skills/orca-redblue/references/agy-accounts.md)):
   1. If the currently logged-in official `agy` account is in the deployer's authorized list and **every applicable window** (e.g., `5h` and `weekly`) for the target Gemini pool has remaining quota `> 0` → **reuse it first**.
   2. Otherwise, pick the next authorized account in list order whose applicable windows are all `> 0`, and re-verify identity and quota in the worker's actual launcher context (`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`).
   3. If no authorized account has available quota → preserve the candidate and open gate, and mark `BLOCKED`.
-- **OpenAI API Failover Order** (see [OpenAI API Exception Recovery (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md#openai-api-异常恢复)):
+- **OpenAI API Failover Order** (see [OpenAI API Exception Recovery](.agents/skills/orca-redblue/references/formal-review.md#openai-api-exception-recovery)):
   1. When an OpenAI API task hits quota exhaustion, rate limits, connection drops, or server errors, first reconcile existing receipts and remote state to confirm the previous attempt ended or is isolated.
   2. Default to switching back to **Native Codex** via a new Dispatch under the **same Run and Task**, keeping the exact required model and effort tier.
   3. If Native Codex cannot run the required model/effort or remains unavailable → preserve completed work and mark the task `BLOCKED`.
 
 ### Offline Route Evaluation Downgrade Order
 
-Only when explicitly running [Same-Candidate Route Evaluation (zh-CN)](.agents/skills/orca-redblue/references/route-evaluation.md) may alternatives be compared in this strict sequence (never adopted without verified parity):
+Only when explicitly running [Same-Candidate Route Evaluation](.agents/skills/orca-redblue/references/route-evaluation.md) may alternatives be compared in this strict sequence (never adopted without verified parity):
 
 1. Sample `risk = standard` candidates and first compare changing only Codex Blue from `Astra max` to `Sol high`.
 2. Only after `Sol high` is independently validated on standard implementations, evaluate `Sol xhigh` as the standard code Red reviewer.
@@ -233,12 +233,12 @@ The repository root `agents/` symlink points to the role directory packaged insi
 | [Astra Blue](.agents/skills/orca-redblue/references/agents/astra-blue.md) | Parallel with Astra Red | Independent verification of acceptance criteria, real entry points, and evidence. |
 | [Simple Execution](.agents/skills/orca-redblue/references/agents/simple-execution.md) | Deterministic scripts or well-scoped mechanical subtasks | Summaries, field checks, or counts with exact sources. |
 
-Verify each role's provider, model, and effort tier against your deployment and Run agreement: [Formal Roles & Routing (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md#角色与路由).
+Verify each role's provider, model, and effort tier against your deployment and Run agreement: [Formal Roles & Routing](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing).
 
 ## References
 
-- Route selection and local risk checks: [Risk Routing (zh-CN)](.agents/skills/orca-redblue/references/risk-routing.md)
-- Quota checks and task restarts for formal Gemini review: [AGY Accounts & Task Restart (zh-CN)](.agents/skills/orca-redblue/references/agy-accounts.md)
-- Finding verification, rework dispatch, and round-by-round archival: [Iteration History (zh-CN)](.agents/skills/orca-redblue/references/iteration-history.md)
-- Same-candidate comparison of review configurations: [Route Evaluation (zh-CN)](.agents/skills/orca-redblue/references/route-evaluation.md)
-- Inventory, hiding, and deregistration of temporary Orca review projects: [Project Cleanup (zh-CN)](.agents/skills/orca-redblue/references/project-cleanup.md)
+- Route selection and local risk checks: [Risk Routing](.agents/skills/orca-redblue/references/risk-routing.md)
+- Quota checks and task restarts for formal Gemini review: [AGY Accounts & Task Restart](.agents/skills/orca-redblue/references/agy-accounts.md)
+- Finding verification, rework dispatch, and round-by-round archival: [Iteration History](.agents/skills/orca-redblue/references/iteration-history.md)
+- Same-candidate comparison of review configurations: [Route Evaluation](.agents/skills/orca-redblue/references/route-evaluation.md)
+- Inventory, hiding, and deregistration of temporary Orca review projects: [Project Cleanup](.agents/skills/orca-redblue/references/project-cleanup.md)

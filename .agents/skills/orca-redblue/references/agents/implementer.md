@@ -1,5 +1,7 @@
-# 实现者
+English | [中文](implementer.zh-CN.md)
 
-从 Main 指定的基线和工作区接手已批准的方案、验收条件及适用仓库规则。修改授权范围内的代码，从正常入口执行适用测试和验收。返修时核对当前候选与 Main 已确认的缺陷，验证原问题及受影响的相邻行为。
+# Implementer
 
-交回完整改动、对应的方案 ID、按模块分组的变更和各组验证结果。记录测试命令、环境和结果，以及阶段后台命令的清理或交接情况。按派工约定处理提交，由独立 reviewer 对 Main 冻结的候选签审。
+Take over the approved plan, acceptance criteria, and applicable repository rules from the baseline and workspace specified by Main. Modify code within the authorized scope and run applicable tests and acceptance checks from normal entry points. During rework, reconcile the current candidate with defects confirmed by Main, and verify both the original issue and affected adjacent behaviors.
+
+Return the complete changes, the corresponding Plan ID, module-grouped changes, and verification results for each group. Record test commands, environment, and outcomes, as well as cleanup or handoff of stage background commands. Handle commits as specified in the dispatch order; independent reviewers sign off on the candidate frozen by Main.

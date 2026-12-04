@@ -1,31 +1,33 @@
-# 派工前的风险分级
+English | [中文](risk-routing.zh-CN.md)
 
-Main 先从需求、验收条件和受影响模块核对风险，再选择直接处理、局部复核或完整红蓝。完整流程在方案派工前和冻结代码时各查一次。代码复审沿用已确认的风险，结合新候选和本轮实测更新记录。既有 Run 使用建立时约定的模型、角色和顺序。
+# Pre-Dispatch Risk Classification
 
-## 风险记录
+Main checks risk from the requirements, acceptance criteria, and affected modules before selecting Direct Implementation, Local Review, or Formal Red-Blue. In the full formal flow, run this check once before plan dispatch and once when freezing code. Code re-reviews carry forward confirmed risks and update records with the new candidate and current-round measurements. Existing Runs keep the models, roles, and order recorded at creation.
 
-对每项风险记录证据出处。已核实涉及填 `true`，已核实不涉及时填 `false`，缺资料填 `null` 或留空。以冻结的原始需求、计划改动和文件职责判定方案风险。代码阶段补查实际完整补丁及其读写方。未知风险走高档。
+## Risk Record
 
-| 字段 | 应核对的事实 |
+Record the evidence source for each risk item. Set `true` when verified involved, `false` when verified not involved, and `null` or empty when material is missing. Assess plan risk from frozen original requirements, planned changes, and file responsibilities. At the code stage, inspect the full actual patch plus its readers and writers. Unknown risk takes the elevated tier.
+
+| Field | Facts to Verify |
 | --- | --- |
-| `access_or_privacy` | 权限与信任边界、身份、敏感数据流、计费和权益是否变化。 |
-| `stored_data_or_compatibility` | 旧数据、序列化、默认值、迁移、失败重试和跨版本读写是否受影响。 |
-| `async_state_or_retry` | 回执顺序、取消、重入、异步写入、事务、重复执行或撤回是否影响结果。 |
-| `public_contract_or_external_effect` | 跨端或公开契约、发布权限配置、不可逆外部副作用是否改变。 |
-| `material_review_conflict` | 红方是否指出已确认的重大结构风险，或独立回执是否对影响验收的事实存在未解决分歧。 |
-| `confirmed_rework_rounds` | 围绕同一问题经实测确认的返修轮数。首轮填 `0`，达到两轮触发高档。 |
+| `access_or_privacy` | Whether permission/trust boundaries, identity, sensitive data flows, billing, or entitlements change. |
+| `stored_data_or_compatibility` | Whether legacy data, serialization, defaults, migrations, failure retries, or cross-version reads/writes are affected. |
+| `async_state_or_retry` | Whether receipt ordering, cancellation, reentrancy, async writes, transactions, duplicate execution, or revocation affects outcomes. |
+| `public_contract_or_external_effect` | Whether cross-client or public contracts, release permission configs, or irreversible external side effects change. |
+| `material_review_conflict` | Whether Red reported a confirmed major structural risk, or independent receipts disagree on acceptance-critical facts. |
+| `confirmed_rework_rounds` | Number of rework rounds confirmed by test for the same issue. Set `0` on round 1; `>= 2` triggers elevated. |
 
-若验收有会影响结果的歧义、存在重大架构取舍，或近期同一路径已有确证缺陷，将相应风险记为涉及或待核实。文件数量与改动行数可提示查看高扇入接口及隐含依赖。风险依据落实到行为、数据流或调用边界。
+If acceptance has outcome-affecting ambiguity, major architectural trade-offs exist, or the same path recently had a confirmed defect, mark the corresponding risk as involved or pending verification. File count and diff size may indicate checking high-fan-in interfaces and implicit dependencies. Ground risk rationale in concrete behavior, data flow, or call boundaries.
 
-## 本地预检
+## Local Preflight Check
 
-从目标仓库根运行 [check_review_risk.py](../scripts/check_review_risk.py)。`$orca_redblue` 指本 Skill 的目录。元数据 JSON 使用表中的六个字段。代码阶段传给脚本的补丁应和 reviewer 收到的完整 Git 补丁一致，含新增和删除。优先生成 `--no-renames` 补丁以显式列出两端。
+Run [check_review_risk.py](../scripts/check_review_risk.py) from the target repository root. `$orca_redblue` refers to this skill's directory. The metadata JSON uses the six fields in the table above. The patch passed to the script during the code stage must match the full Git patch sent to reviewers, including additions and deletions. Prefer generating `--no-renames` patches so both ends are listed explicitly.
 
 ```sh
 python3 -B "$orca_redblue/scripts/check_review_risk.py" --stage plan --metadata "$risk_metadata"
 python3 -B "$orca_redblue/scripts/check_review_risk.py" --stage code --metadata "$risk_metadata" --patch "$frozen_code_patch"
 ```
 
-脚本按元数据、高风险源码路径和实际增加或删除的机制判定。它输出 `risk`、触发项、元数据和补丁摘要。命中任一项、元数据未知或同问题已返修两轮，均为 `elevated`。退出 0 表示分类结果可读。读取或解析失败退出 2，按未知处理。静态线索只覆盖已编码规则，Main 仍须按上表核对业务含义和调用方。
+The script classifies based on metadata, high-risk source paths, and added or removed mechanisms. It outputs `risk`, triggers, metadata digest, and patch digest. Triggering any item, having unknown metadata, or reaching two confirmed rework rounds on the same issue yields `elevated`. Exit `0` means the classification output is readable; exit `2` on read or parse failure is treated as unknown. Static signals cover only encoded rules — Main must still verify business semantics and callers per the table above.
 
-在本地检查点把分类结果和事实出处绑定到方案或代码的 `candidate_id`。新增风险或实测反例提高后续阶段档位。对于直接实现中的复杂改动，选 Sol `xhigh`。若关键方案出错后难以恢复，或用户和仓库要求完整红蓝，采用[正式流程](formal-review.md)。正式高风险的新 Run 使用该流程的强红审配置。只有 `standard` 候选可进入第一轮[降档试验](route-evaluation.md)，试验结论留在独立记录中。
+Bind the classification result and fact provenance to the plan or code `candidate_id` in the local checkpoint. Newly discovered risks or observed counterexamples raise tiers for subsequent stages. For complex changes in Direct Implementation, pick Sol `xhigh`. When a wrong critical design is hard to recover from, or the user/repository requires full sign-off, use the [Formal Flow](formal-review.md). New high-risk formal Runs use that flow's strong red-review configuration. Only `standard` candidates may enter round 1 of [downgrade evaluation](route-evaluation.md), with trial results kept in separate records.

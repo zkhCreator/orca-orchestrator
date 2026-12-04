@@ -1,95 +1,96 @@
-# 完整红蓝审查与运行管理
+English | [中文](formal-review.zh-CN.md)
 
-Main 按本页协调完整红蓝的方案、实现、签审和交付。部署预检、临时仓库试跑及原 Run 续跑使用各自的入口。
+# Formal Red-Blue Review and Run Management
 
-## 接单与预检
+Main coordinates planning, implementation, sign-off, and delivery for Formal Red-Blue per this guide. Deployment preflight, temporary repository trial runs, and resuming an existing Run use their respective entries.
 
-- **首次部署或预检**只核对仓库级 Skill、本机配置、命令帮助和验收入口。读取目标仓库适用的 `AGENTS.md` 和 `orca skills get orchestration`，检查 `orca status --json`、`orca orchestration worker-start --help`、模型目录及隔离能力。回报 Skill 路径、证据、待验证项和试跑指令。此入口不发模型样例，不创建 Run、Task 或 Worker，不切账号、改全局配置、改业务代码、提交、推送或外发。
-- **试跑**在临时仓库使用无敏感信息、可测试的小变更，执行下文的试跑验收。派工前核对目标工作区和基线均属于临时仓库。使用该小变更自己的验收命令，通知限于 Main 预览。
-- **完整红蓝新需求**明确需求、验收标准和约束，记录用户授权的通知渠道与收件人。按[风险分级](risk-routing.md)在方案派工前记录风险证据。在 Run 检查点写明各阶段的角色、顺序、provider、模型和档位。同一 Main 串行接单，每个独立需求显式创建一个新 Run 并回报 `run_id`。并行需求各用独立 Main 和 Run。
-- **续跑**携带原 `run_id`，按原 Run 已约定的角色、顺序和候选回执对账，再推进未完成的门禁。创建新 Run 的授权不从“预检”或“续跑”推断。
+## Intake and Preflight
 
-以下命令中的 `orca` 指当前会话按本机 orchestration 指南解析出的 CLI。使用原生 Run、Task、Worker、Dispatch 和回执。按目标仓库的 Git 隔离规则工作，已有分支、无关改动和凭据按原规则保护。
+- **First-time deployment or preflight** checks only the repository-level skill, local configuration, command help, and acceptance entry points. Read the target repository's applicable `AGENTS.md` and `orca skills get orchestration`, and inspect `orca status --json`, `orca orchestration worker-start --help`, model catalogs, and workspace isolation capabilities. Report the skill path, evidence, pending verification items, and trial-run commands. This entry sends no model sample requests, creates no Run, Task, or Worker, and makes no account switches, global config edits, product code changes, commits, pushes, or external messages.
+- **Trial runs** use a small, testable, non-sensitive change in a temporary repository and execute the trial acceptance checks below. Before dispatching, verify both the target workspace and baseline belong to the temporary repository. Use that small change's own verification commands, and keep notifications limited to Main preview.
+- **New Formal Red-Blue requests** clarify requirements, acceptance criteria, and constraints, and record user-authorized notification channels and recipients. Record risk evidence before plan dispatch per [Risk Routing](risk-routing.md). Document each stage's roles, order, providers, models, and effort tiers in the Run checkpoint. One Main takes requests serially, explicitly creates a new Run for each independent request, and reports `run_id`. Parallel requests each use a separate Main and Run.
+- **Resuming a Run** carries the original `run_id`, reconciles against the Run's recorded roles, sequence, and candidate receipts, and advances only incomplete gates. Authorization to create a new Run is never inferred from preflight or resume requests.
 
-## 角色与路由
+In the commands below, `orca` refers to the CLI resolved for the current session per the local orchestration guide. Use native Runs, Tasks, Workers, Dispatches, and receipts. Follow the target repository's Git isolation rules and protect existing branches, unrelated changes, and credentials.
 
-下表是正式 Run 的基线配置。评估新配置使用[离线盲测](route-evaluation.md)。正式签审按该 Run 已记录且符合仓库要求的配置核证。
+## Roles and Routing
 
-在部署环境核对 Main 与方案作者的审查模型、第二组的 Astra 型号、实现模型和可选的 API 模型选择器。派工时使用已确认的配置。
+The table below defines the baseline configuration for formal Runs. Use [Offline Blind Evaluation](route-evaluation.md) to assess new configurations. Formal sign-off verifies against the configuration recorded for that Run and compliant with repository rules.
 
-| 角色 | 指定路由 | 工作与签审权限 |
+Verify Main and Plan Author's review model, Group 2's Astra model, the implementation model, and any optional API model selector in the deployment environment. Use the confirmed configuration at dispatch time.
+
+| Role | Designated Route | Responsibilities & Sign-Off Scope |
 | --- | --- | --- |
-| [Main](agents/main.md)、[方案作者及方案返修者](agents/planner.md) | Codex 原生 · `<审查模型>` · `max` | 处理方案、证据冲突与放行。方案交给独立 reviewer 签审。 |
-| 第一组 · [Gemini 红方](agents/gemini-red.md)、[Gemini 蓝方](agents/gemini-blue.md) | Google 官方 Antigravity CLI `agy` → 官方账号实际可用的 Gemini | 两位并行盲审，各自使用新的只读会话。每份回执须由对应的官方 Gemini 会话签发。 |
-| 第二组 · [Astra 红方](agents/astra-red.md)、[Astra 蓝方](agents/astra-blue.md) | Codex 原生 · 部署指定的 Astra 型号 · `max` | 两位并行盲审，各自使用新的只读会话，各交一份回执。 |
-| [实现与代码返修](agents/implementer.md) | Codex 原生 · `<实现模型>` · `max` | 按已通过的方案实现和返修，交回按模块分组的改动及对应验证结果。实现者不得签审自己的代码。 |
-| [简单执行](agents/simple-execution.md) | 脚本优先。需模型理解的限定文本任务优先用部署可用的 Sol `low` | 已有授权且确需 OpenAI API 时，为该进程指定部署选定的 provider 与实际模型选择器。权限限于该机械子任务。 |
+| [Main](agents/main.md), [Plan Author & Plan Reworker](agents/planner.md) | Native Codex · `<review model>` · `max` | Handles planning, evidence conflicts, and release gating. Plans go to independent reviewers for sign-off. |
+| Group 1 · [Gemini Red](agents/gemini-red.md), [Gemini Blue](agents/gemini-blue.md) | Google official Antigravity CLI `agy` → actual available Gemini under an authorized account | Two parallel blind reviewers, each in a fresh read-only session. Each receipt must be issued by the corresponding official Gemini session. |
+| Group 2 · [Astra Red](agents/astra-red.md), [Astra Blue](agents/astra-blue.md) | Native Codex · deployment-specified Astra model · `max` | Two parallel blind reviewers, each in a fresh read-only session, returning separate receipts. |
+| [Implementer & Code Reworker](agents/implementer.md) | Native Codex · `<implementation model>` · `max` | Implements and reworks per approved plan; returns module-grouped changes and matching test results. Must never sign off its own code. |
+| [Simple Execution](agents/simple-execution.md) | Script-first. Scoped text tasks needing model understanding prefer deployment-available Sol `low` | When authorized and OpenAI API is genuinely required, assign the deployment-chosen provider and actual model selector to that process. Permissions stay limited to the mechanical subtask. |
 
+Use local scripts to check candidate digests, receipt identities, and stage counts, and aggregate both receipts in the same group before making semantic rulings. Act immediately on any isolation or security issue. Use Sol `medium` for routine summaries only when tool-based triage is already available. Main adjudicates business defects, evidence sufficiency, and gates directly from raw evidence.
 
-用本地脚本核对候选摘要、回执身份和阶段计数，汇总同组的两份回执后再做语义裁定。隔离或安全问题收到即处理。在已有工具可分流时，常规摘要才交给 Sol `medium`。Main 根据原始证据判定业务缺陷、证据充分性和门禁。
+Verify the active provider, model, and reasoning effort before dispatching. Perform static verification via `codex debug models --bundled`, the deployment environment's API model catalog, `agy models`, and non-sensitive local config fields. Perform runtime verification with a non-sensitive sample by tying the request to the session, Dispatch, and verifiable service records to check the actual provider, model, and effort tier used. Verify Main itself as well. Session titles, model self-reports, catalog entries, and `--model` flags alone never prove routing. Retain sanitized fields only. Confirmed and recorded OpenAI API failures fall back to Native Codex per the next section. Any other route mismatch or unverifiable route marks the affected gate `BLOCKED`; silent substitution is forbidden.
 
-派工前核对生效的 provider、模型和推理档位。用 `codex debug models --bundled`、部署环境提供的 API 模型目录、`agy models` 和本地非敏感配置字段做静态核对。实际验证用无敏感样例，将本次请求与会话、Dispatch 和可核实的服务记录对应起来，核对请求使用的 provider、实际模型及适用档位。Main 本身也要核对。会话标题、模型自述、目录项和 `--model` 参数都不足以证实路由。只保留脱敏字段。已核实并记录的 OpenAI API 异常依下节切回原生 Codex。其他实际路由不符或无法核实，标记受影响的门禁为 `BLOCKED`，禁止静默替换。
+## OpenAI API Exception Recovery
 
-## OpenAI API 异常恢复
+When a task using the OpenAI API encounters quota exhaustion, rate limiting, connection interruption, server errors, or fails to produce a usable result, Main defaults to continuing via Native Codex. Reconcile existing receipts, saved artifacts, and remote actions first to confirm the prior attempt ended or is reliably isolated, then continue from the last verified position via a new Dispatch under the same Run and Task. Distinguish requests never delivered from server-returned errors and record actual observations. For writes with uncertain outcomes, inspect actual state first and resume only from subsequent steps if already applied.
 
-使用 OpenAI API 的任务遇到额度耗尽、限流、连接中断、服务错误或无法取得有效结果时，Main 默认改用原生 Codex 接续。先对账已有回执、已保存的产物和远端操作，确认原尝试已结束或已可靠隔离，再在同一 Run、同一 Task 通过新的 Dispatch 从最后已核实的位置继续。区分请求尚未送达和服务已返回错误，按实际观察记录。结果不明的写入先查实际状态，已生效的操作从其后续步骤继续。
+Preserve original responsibilities, independence, frozen inputs, and required model/effort tier, and verify the new session actually runs via Native Codex. Record the switch reason, the link between attempts, and the verified route in the round log, stripping account IDs, secrets, and raw request payloads. If Native Codex cannot run the required model or tier, or remains unavailable, preserve completed work and report the task as blocked. Native Codex red-blue reviews recover along this channel; official Gemini reviews follow their AGY recovery rules.
 
-保留原有职责、独立性、冻结输入及要求的模型与推理档位，核实新会话实际经原生 Codex 执行。在轮次记录中记下切换原因、两次尝试的关联及实际路由，删除账号、密钥和原始请求细节。原生 Codex 无法执行该任务要求的模型或档位，或通道持续不可用时，保留已完成工作并报告该任务的阻塞。原生 Codex 红蓝审查沿本通道恢复，官方 Gemini 审查按其 AGY 恢复规则执行。
+## Orca Dispatch and Blind-Review Inputs
 
-## Orca 派工与盲审输入
+1. Once Run creation is approved, execute `orca orchestration run-create --environment local --objective "<objective>" --json`. Create stage tasks with `task-create --run <run_id> --spec-file <spec>` and dispatch with `worker-start --run <run_id> --task <task_id>`. For local runs, pass `--environment local` to both Task and Worker commands. Record the returned Run, Task, Dispatch, and actual session identifiers.
+2. Assign an appropriate workspace for each Worker. Implementation may use `--worktree new-child --base-branch <confirmed-baseline>`, while reviews must point strictly to verified isolated snapshots. Codex Workers use `--agent codex --model <actual-model> --effort <role-effort>`. For AGY `--agent antigravity --model <gemini-id>`, verify official `agy` actually launched. When selecting providers or isolation parameters per process, consult `orca skills get orchestration --reference references/low-level-topology.md`, launch a brand-new session at the target location using the role's route, and bring it under supervision with `worker-start --task <task_id> --terminal <handle>`. Use a fresh handle for each review round.
+3. Produce a single content-frozen, digest-verifiable review package per round containing only that candidate, acceptance criteria, and applicable repository rules. Code candidates include full changes against the same baseline and sanitized test evidence. All four reviewers receive separate read-restricted snapshots of the identical frozen material, with each Task spec carrying that reviewer's own [Role Spec](#roles-and-routing) body. Red reviewers in both groups search for counterexamples, failure paths, and regressions; Blue reviewers verify every acceptance item and piece of evidence. Dispatch instructions state clearly which receipt section holds confirmed defects versus conditions pending runtime testing. Code reviews read file-header purpose, responsibilities, inputs/outputs, boundaries, and non-goals first.
+4. Verify actual readable scope and tool capabilities. Snapshots must not expose the original working tree, Git history, out-of-bounds links, Main/developer conversations, memories, indexes, prior-round reports, another reviewer's report, or tools able to query them. Reviewers report only to Main and cannot modify candidates. A new terminal, new worktree, read-only prompt instructions, or file permissions alone do not prove isolation. In authorized trial runs, test out-of-bounds reads, auto-injection, and write restrictions using non-sensitive canary markers. If any check cannot be isolated or verified, stop at `BLOCKED` before sending real candidates.
+5. Main dispatches Gemini Red and Gemini Blue in parallel first. Only after both receipts are issued by the corresponding roles, bind to the current stage's identical `candidate_id`, and return explicit `PASS` does Main dispatch Astra Red and Astra Blue in parallel. All four roles get separate Tasks and report independently to Main. Verdicts are adjudicated solely by Main, and later reviewers see only the original frozen materials. Advance upon receiving Orca receipts; when no pending events remain, end the current turn and wait for Orca wakeup without cron jobs or polling scripts.
 
-1. 获准开单后，使用 `orca orchestration run-create --environment local --objective "<目标>" --json`。用 `task-create --run <run_id> --spec-file <规格>` 建立当前阶段的任务，用 `worker-start --run <run_id> --task <task_id>` 派工。本地运行时，Task 和 Worker 命令均带 `--environment local`。记录返回的 Run、Task、Dispatch 和实际会话标识。
-2. 为每个 Worker 指定相应工作区。实现可用 `--worktree new-child --base-branch <已确认的基线>`，审查只能指向已核实隔离的快照。Codex Worker 用 `--agent codex --model <实际模型> --effort <角色档位>`。AGY 的 `--agent antigravity --model <Gemini ID>` 需核实实际启动的是官方 `agy`。逐进程选择 provider 或隔离参数时，参阅 `orca skills get orchestration --reference references/low-level-topology.md`，在目标位置按角色路由启动全新会话，再以 `worker-start --task <task_id> --terminal <handle>` 纳入监督。每轮审查使用全新 handle。
-3. 为本轮生成一份内容冻结、可校验摘要的审查包。包内仅有同一候选、验收标准和适用仓库规则。代码候选附同基线的完整改动及脱敏测试证据。四位 reviewer 各自取得同一份冻结材料的限读快照，Task 规格附上该 reviewer 自己的[角色说明](#角色与路由)正文。两组的红方均找反例、失效路径和回归，蓝方均逐项核对验收条件及证据。派工说明写清已证实缺陷和待实测条件分别填入哪个回执栏。代码审查先读文件头的目的、职责、输入输出、边界和非目标。
-4. 验证实际可读范围和工具能力。快照不得暴露原工作树、Git 历史、越界链接、Main/开发者对话、记忆、索引、上轮报告、另一位 reviewer 的报告或可查询这些内容的工具。Reviewer 只向 Main 交回执，不能改候选。新终端、新 worktree、只读写权限或提示词本身都不足以证明隔离。在授权试跑中用无敏感的对照标记检查越界读取、自动注入和写入限制。任一项无法隔离或核实，在发真实候选前停在 `BLOCKED`。
-5. Main 先并行派 Gemini 红方和蓝方。两份回执均由对应角色签发、绑定当前阶段的同一 `candidate_id` 并显式 `PASS` 后，才并行派 Astra 红方和蓝方。四个角色分别建 Task，独立向 Main 交回执。各方的结论只由 Main 核证，后审者也只看到原始冻结材料。收到 Orca 回执后推进，没有待处理事件就结束当前轮次，等 Orca 唤醒。不要用定时任务或轮询脚本。
+Every review receipt must include at least `candidate_id`, role, explicit verdict (`PASS`, `CHANGES_REQUIRED`, or `BLOCKED`), and verifiable evidence. Red lists reproducible failure paths; Blue checks original requirements, real entry points, and acceptance evidence item by item. Either side finding a confirmed acceptance violation may request rework; missing required evidence returns `BLOCKED`. Both Red and Blue state severity, location, expected result, actual result, and source, handing unexecuted conditions to Main for verification. Main verifies origin and expected role via `run_id / task_id / dispatch_id`. Orca `worker_done` or Task completion only proves report delivery; advance to the next gate only after Main verifies evidence, never via automatic Task dependency triggers. Silence, timeouts, missing evidence, malformed receipts, and stale-candidate receipts never pass a gate.
 
-每份审查回执至少给出 `candidate_id`、角色、显式结论（`PASS`、`CHANGES_REQUIRED` 或 `BLOCKED`）及可核验证据。红方列出可复现的失效路径，蓝方逐项核对原始需求、实际入口和验收证据。任一方发现确认违反验收的缺陷可要求返修，缺必要证据时返回 `BLOCKED`。红蓝均写明严重度、位置、预期、实际结果与出处，将尚未实测的条件交给 Main 核实。Main 按 `run_id / task_id / dispatch_id` 核对来源和预期角色。Orca 的 `worker_done` 或 Task 成功只说明收到了报告。只在 Main 核验通过后派下一道门，不用 Task 依赖自动放行。沉默、超时、证据缺失、格式不全和旧候选回执均不能放行。
+### Stage Background Command Lifecycle
 
-### 阶段后台命令的启停
+Clarify at dispatch who starts, who cleans up, and through which stage any background command lives. When starting log streams, test servers, or other background commands, log Run, stage, Task/Dispatch, purpose, original command handle, and stop method in the local checkpoint. When managing OS processes, also record PID, start time, working directory, and listening ports or output files as needed. Child processes spawned by scripts must clean up and await exit on normal exit, error, and interrupt.
 
-派工时明确谁启动、谁清理，以及用到哪一阶段。启动日志流、测试服务或其他后台命令时，在本地检查点登记 Run、阶段、Task / Dispatch、用途、原命令句柄及停止方式。用系统进程管理时一并记录 PID、启动时间和工作目录，按需记录监听端口或输出文件。由脚本启动的子进程应在正常结束、报错和中断时清理，并等待退出。
+When a stage completes, returns for rework, fails, cancels, or waits on external conditions, the starter stops stage-exclusive commands before handing back. Restore temporary test-fixture changes first, then terminate via the original handle. Where Codex background terminal APIs are supported, inspect active thread commands via `thread/backgroundTerminals/list` and stop via `thread/backgroundTerminals/terminate` with the `processId`. Before falling back to OS-level kill, verify recorded start time, command, and working directory. Cross-stage shared services require confirming the next stage still uses them and recording the new owner and stop condition. User-requested Run-level monitors are cleaned up when the agreed Run end condition arrives.
 
-阶段完成、退回、失败、取消或转为等待外部条件时，启动方在交回前停止该阶段独占的命令。先恢复测试夹具临时改变的状态，再用原句柄停止。支持 Codex 后台终端接口时，用 `thread/backgroundTerminals/list` 核对当前线程的命令，再用 `thread/backgroundTerminals/terminate` 和该条 `processId` 停止。回退到系统进程前，核对登记的启动时间、命令和工作目录。跨阶段共用的服务须确认下一阶段仍在使用，并登记接手方和新的停止条件。用户要求的 Run 级监控在约定的 Run 结束条件到达时清理。
+Upon receiving receipts or resuming a Run, Main reconciles state, releases settled stage-specific workers via Orca `worker-release`, and re-verifies that background commands and child processes exited, ports are free, and log writes ceased while preserving original artifacts. If a command already exited, record the verification directly. For leftover processes or unclear ownership, log actual state and clean up separately. Push sanitized stopped, handed-off, and pending-cleanup entries each round.
 
-Main 收到回执或接手续跑时对账，按 Orca 的 `worker-release` 回收已结算且可释放的阶段专用 worker，再复查后台命令和子进程已退出、相关端口已释放、日志已停止写入，保留原始产物。若命令早已退出，直接登记复核结果。仍有残留或归属不明时，记录实际状态并单独处理清理。每轮推送脱敏的已停止、已交接和待清理项。
+If a stage registered a dedicated Orca project, record the project ID and temporary directory at creation, and clean it up per [Temporary Project Cleanup](project-cleanup.md) once later stages no longer reuse it.
 
-若阶段登记了专用 Orca 项目，创建时记录项目 ID 和临时目录，待后续阶段无需复用时按[临时项目清理](project-cleanup.md)收尾。
+## First Review, Rework, and Per-Round Push
 
-## 首审、返修与逐轮推送
+Inspect the entire checkable scope in round 1. Main verifies behavioral leads raised during review within the same round — first checking raw evidence that answers the question, or running live tests if evidence is lacking. Count and dispatch rework only for confirmed defects. Progress, rulings, and remote records specify the exact version and conditions under which an issue exists or does not exist. When blocked by external conditions, document attempted methods, missing prerequisites, and the recovery entry. Verification and fixes retain the same issue ID. See [Verifying Review Leads](iteration-history.md#verifying-review-leads).
 
-首轮核完全部可查范围。审查中提出的行为疑点由 Main 在本轮验证，先查能回答该问题的原始证据，缺证据就安排实测。只将已证实存在的缺陷计数并派发返修。进度、裁定和远端记录写明问题在哪个版本和条件下存在或不存在。确受外部条件阻塞时，记录已完成的尝试、缺少的条件及恢复入口。验证与修复沿用同一问题编号。参见[如何验证审查线索](iteration-history.md#验证审查线索)。
+### Per-Module Commits
 
-### 按模块提交
+Both initial implementation and every code rework round must be committed per module. Main designates the committer in the dispatch order. Commit independently verifiable modules separately, each containing one cohesive change plus its corresponding tests and description. If the dev worktree stays uncommitted by agreement, the implementer returns a grouping list and Main commits group by group in a dedicated archive worktree.
 
-首次实现和每轮代码返修都必须按模块提交。Main 在派工单中指定提交人。可独立验证的模块分开提交，每笔包含一个内聚改动及其对应测试和说明。若开发工作树按约定保留未提交状态，实现者交回分组清单，由 Main 在专用归档工作树逐组提交。
+Before pushing, Main inspects every diff, logs module, commit SHA, change purpose, and verification outcome in the current round record, and confirms the final code commit's complete source tree matches the frozen candidate. After each modifying iteration finishes, integrate the round's commits back into the original business branch bound at intake, push, and read back the remote. When the user starts work inside a business worktree, bind that worktree's current branch. When only plan or review status changes, commit that round's record citing the applicable code version.
 
-推送前，Main 逐笔核对代码差异，将模块、提交 SHA、变更目的和验证结果写入本轮记录，并确认最后一笔代码提交的完整源码与冻结候选一致。每个有修改的迭代完成后，将本轮提交合回接单时绑定的原始业务分支，推送并读回远端。用户在业务 worktree 中交办时，绑定该 worktree 当前分支。仅有方案或审查状态变化时，提交当轮记录并引用适用的代码版本。
+## From Plan to Delivery
 
-## 从方案到交付
+When freezing a code candidate, re-run the [risk check](risk-routing.md) against the full patch and store the rationale and `candidate_id` in Main's local checkpoint. Re-reviews carry forward confirmed risks and inspect risks newly introduced in the revised version.
 
-冻结代码候选时用完整补丁再做一次[风险检查](risk-routing.md)，把依据与对应的 `candidate_id` 放进 Main 的本地检查点。复审时沿用已确认的风险，再核对本版新增的风险。
-
-| 阶段 | Main 冻结什么 | 何时可以继续 |
+| Stage | What Main Freezes | Gate Criteria to Proceed |
 | --- | --- | --- |
-| 方案 | 需求、验收、约束和方案作者提交的方案，以冻结内容摘要标识方案 `candidate_id`。 | 先取得 Gemini 红、蓝对本方案 ID 的两份 `PASS`，再派 Astra 红、蓝。四个角色均通过且无未解决发现，才派实现者开发。 |
-| 代码 | 已批准的方案 ID、基线提交、完整补丁或代码树（含新增和删除），以及对该版本执行的测试命令、环境和结果。用可复核摘要标识代码 `candidate_id`。 | 必要测试通过后先派 Gemini 红、蓝。双方对本代码 ID 均 `PASS` 后，再派 Astra 红、蓝。四份 `PASS` 收齐后核对最终候选。 |
-| 返修 | Main 核实原候选确实违反验收条件后，方案交回方案作者，代码交回实现者。修订后冻结新候选并作废旧通过记录。 | 对新版重跑适用测试，先用两个全新会话取得 Gemini 红、蓝的通过回执，再派全新的 Astra 红、蓝。方案、约束或验收有变，先回方案门，再评估对应实现。 |
-| 交付 | Main 核对方案四份回执对应已批准的方案 ID，代码四份回执和必要测试对应最终代码 ID，并确认代码引用该方案。 | 全部匹配且无未解决发现才结案。交付时写明候选版本、验收依据、测试结果和通知状态。权限、额度、证据缺失或返修无法收敛时保留现场，暂停并说明原因。 |
+| Plan | Requirements, acceptance criteria, constraints, and Plan Author's submitted plan, identified by `candidate_id` digest. | Obtain two Gemini Red/Blue `PASS` receipts for this Plan ID first, then dispatch Astra Red/Blue. Only after all 4 pass with zero open findings may Implementer begin coding. |
+| Code | Approved Plan ID, baseline commit, full patch or source tree (including additions and deletions), plus test commands, environment, and results run on this exact version, identified by verifiable `candidate_id` digest. | After required tests pass, dispatch Gemini Red/Blue first. Once both `PASS` on this Code ID, dispatch Astra Red/Blue. Reconcile the final candidate after collecting all 4 `PASS` receipts. |
+| Rework | Once Main verifies the candidate violates acceptance criteria, return plans to Plan Author and code to Implementer. Freeze a new candidate after revision and invalidate prior passes. | Re-run applicable tests on the new version, obtain fresh Gemini Red/Blue `PASS` receipts in two new sessions, then dispatch fresh Astra Red/Blue sessions. If plan, constraints, or acceptance changed, return to the Plan Gate first and re-evaluate implementation. |
+| Delivery | Main verifies 4 Plan receipts match the approved Plan ID, 4 Code receipts and required tests match the final Code ID, and the code cites that Plan ID. | Close only when everything matches with zero open findings. Delivery records the candidate version, acceptance basis, test outcomes, and notification status. On permission, quota, or evidence gaps or non-converging rework, preserve state, pause, and explain why. |
 
-根据目标仓库的 `AGENTS.md`、项目文档和实际改动选择验收命令。核对工具链和运行环境版本，依次执行适用的构建、单元、集成或界面测试，记录实际执行的命令和结果。仓库若有独立签审要求，按该仓库的流程另行取得与同一候选匹配的回执。
+Select acceptance commands based on the target repository's `AGENTS.md`, project docs, and actual changes. Verify toolchain and runtime versions, run applicable build, unit, integration, or UI tests in sequence, and log exact commands and outcomes. If the repository mandates additional independent sign-off, obtain matching receipts for the same candidate under its process.
 
-## 额度、续跑与通知
+## Quota, Resume, and Notifications
 
-- 正式 Gemini 审查及获准试跑中，Main 默认直接批准使用部署者已授权且目标 Gemini 模型有额度的列表账号。优先沿用符合条件的实际登录账号。遇限额时从列表选下一个可用账号，只重启受影响的 Gemini 红方或蓝方任务。首次部署仍只做只读预检。派工及恢复步骤见 [AGY 选号与任务重启](agy-accounts.md)。
-- 在每次过关或阻塞时，Main 在 reviewer 不可见的本地运行记录中保存 Run、阶段、方案与代码 ID、冻结件和测试证据引用、Task、Dispatch、回执结论、未解决项、阻塞原因及通知状态。原始材料留在本地，按轮推送可分享的成果和脱敏结论，并在此记录核实过的远端提交。续跑先查本机原 Run 的任务、Worker 和回执。会话未绑定时用 `orca orchestration run-use --environment local --id <run_id> --json`。核对哪些门禁已完成或仍在进行，只从缺口继续。换 Main 前确认旧 Main 已停止派工，禁止双重推进或把旧机器的 Run ID 当成本机状态。启动结果不明时依原请求回执和本机恢复指南对账，不重复派工。
-- 仅 Main 可以发送外部完成通知。仅在交付门通过且渠道、收件人均已获授权时发送。以 `run_id` 去重，发送前记录待发状态，成功后保存远端回执。结果不明先查远端回执，再决定后续处理。重复或迟到的 Worker 回执不得触发重发。无授权时只在 Main 预览，暂停或失败时不发完成通知。
+- In formal Gemini reviews and authorized trial runs, Main defaults to approving accounts from the deployer's authorized list that have quota for the target Gemini model. Prefer reusing the currently logged-in eligible account. On quota exhaustion, pick the next available account from the list and restart only the affected Gemini Red or Blue Task. First-time setup still performs read-only preflight only. See [AGY Account Selection & Task Restart](agy-accounts.md) for dispatch and recovery steps.
+- At every gate pass or blocker, Main records Run, stage, Plan & Code IDs, frozen artifacts and test evidence references, Tasks, Dispatches, receipt verdicts, open items, blocker causes, and notification status in a local run log invisible to reviewers. Keep raw materials local, push shareable deliverables and sanitized conclusions per round, and record verified remote commits there. When resuming, inspect local Run tasks, Workers, and receipts first; if the session is unbound, run `orca orchestration run-use --environment local --id <run_id> --json`. Determine completed vs. open gates and resume strictly from gaps. Before switching Main, confirm the old Main stopped dispatching; never double-advance or treat a Run ID from another machine as local state. When launch outcome is unclear, reconcile original request receipts and local recovery guidance without duplicate dispatching.
+- Only Main may send external completion notifications, and only when the Delivery Gate passes with authorized channel and recipients. Deduplicate by `run_id`, log pending-send state before sending, and save the remote receipt upon success. If outcome is uncertain, query remote receipts before acting. Duplicate or late Worker receipts must never trigger resends. Without external send authorization, keep output in Main preview only; never send completion notices when paused or failed.
 
-## 临时仓库试跑验收
+## Temporary Repository Trial-Run Acceptance
 
-用小变更真实走通方案审查、实现、测试和代码审查，核对每个角色的实际路由、档位和新 reviewer 的隔离证据。试跑时验证风险资料缺失、小改动触及持久化或权限、普通改动三个分支。若试跑还明确包含 OpenAI API 机械任务，按该角色的指定档位核对实际 API 路由。试跑报告区分真实请求及其回执与**模拟故障回执**。仅故障分支可模拟，不消耗真实额度来制造限额，不把模拟通过算作真实验收。
+Exercise plan review, implementation, testing, and code review end-to-end on a small change, verifying each role's actual route, effort tier, and fresh reviewer isolation evidence. During the trial, test three branches: missing risk metadata, a small change touching persistence or permissions, and a standard change. If the trial explicitly includes an OpenAI API mechanical task, verify the actual API route for that role's designated tier. Separate real requests/receipts from **simulated failure receipts** in the trial report. Simulate failure branches only; never burn real quota to force exhaustion, and never count simulated passes as real acceptance.
 
-- 分别核对方案和代码的派工记录。只有一份 Gemini 通过回执，或另一份缺失、退回、受阻或属于其他候选时，应停在 Gemini 这一组。两位都对同一候选通过后，才出现 Astra 的两份独立任务。
-- Astra 一方要求返修并经 Main 核实时，作者修订候选。核对新 ID 从 Gemini 红、蓝重新开始，四个角色均重新签审。方案四份通过才进入实现，代码四份通过且必要测试通过才交付。
-- 模拟当前账号周额度为零、另一账号的目标模型有余额，验证自动授权并在原 Task 上重启一次 AGY。再验证全部账号无可用额度时保留原门禁，以及旧 Dispatch 迟到或存活状态不明时不会重复派工或放行。
-- 最终有效回执和测试均指向最终候选。注入重复或迟到回执后，同一 Run 只有一条完成通知预览，外发数为零。
+- Inspect plan and code dispatch records separately. When only one Gemini `PASS` exists, or the other is missing, rejected, blocked, or belongs to another candidate, execution must halt within the Gemini group. Only after both pass on the same candidate should Astra's two separate Tasks appear.
+- When an Astra reviewer requests rework and Main confirms it, the author revises the candidate. Verify the new ID restarts from Gemini Red & Blue and obtains all four sign-offs again. Implementation begins only after 4 Plan passes; delivery completes only after required tests pass and 4 Code passes arrive.
+- Simulate zero weekly quota on the current account while another account has balance for the target model, verifying automatic authorization and a single AGY restart on the same Task. Also verify the gate stays held when all accounts are exhausted, and that late or status-unknown old Dispatches never cause duplicate dispatches or premature gate approval.
+- Confirm final valid receipts and tests all point to the final candidate. After injecting duplicate or late receipts, verify the same Run keeps exactly one completion notification preview with zero external sends.

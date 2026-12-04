@@ -1,22 +1,24 @@
-# 同候选路由盲测
+English | [中文](route-evaluation.zh-CN.md)
 
-这页用于评估模型降档或审查席位变动。先查[现行正式路由](formal-review.md#角色与路由)，按实际记录确认各角色的 provider、模型、推理档位和缓存条件。基线的 Gemini 档位取自相应会话的运行记录。材料和结果脱敏，使用独立的试验记录，候选结论仍由对应正式 Run 核验。
+# Same-Candidate Route Blind Evaluation
 
-## 第一轮只测试 Codex 蓝方
+Use this guide when evaluating model tier downgrades or reviewer seat changes. First inspect [Current Formal Routing](formal-review.md#roles-and-routing) and confirm each role's provider, model, reasoning effort, and caching conditions from actual run records. Take baseline Gemini tiers from the corresponding session execution records. Keep materials and results sanitized, store evaluation records separately, and continue verifying candidate verdicts under the corresponding formal Run.
 
-1. 从[风险预检](risk-routing.md)为 `standard` 的候选中选出方案与代码样本。准备同时含确证缺陷与可放行候选的脱敏冻结包。加入曾被漏判为普通的高风险样本检验分流，其签审仍按强档对照。覆盖正常路径、竞态、权限边界、跨版本读写、隐式不变量及弱测试证据。代码样本纳入由 Sol 实现的候选。初筛可以用 24–30 个候选。
-2. 在同一冻结材料上比较现行完整配置与仅将 Codex 蓝方从 Astra `max` 改为 Sol `high` 的配置。保持相同角色提示、顺序及隔离。每份盲审从独立会话开始，隐藏缺陷标签、历史裁定和其他回执。仅供离线比较时，可以复用候选、原始输入、角色和模型档位均相同且有来源依据的历史回执。
-3. 先锁定缺陷答案和通过预期，再去掉配置及模型标识，由人工按原始证据判分。实证的新缺陷补入答案后，对所有配置重判。命中须指出可验证的根因、触发条件与偏离结果。关键样本可重复运行，记录裁决波动。
+## Round 1: Test Codex Blue Only
 
-## 以正确裁定为单位计量
+1. Sample plan and code candidates classified as `standard` by [Risk Preflight](risk-routing.md). Prepare a sanitized frozen package containing both confirmed-defect and approvable candidates. Include previously misclassified high-risk samples to test routing triage, keeping their reference sign-off at strong tiers. Cover happy paths, race conditions, permission boundaries, cross-version read/write, implicit invariants, and weak test evidence. Code samples should include candidates implemented by Sol. Initial screening may use 24–30 candidates.
+2. On the identical frozen materials, compare the current full configuration against changing only Codex Blue from Astra `max` to Sol `high`, keeping identical role prompts, ordering, and isolation. Start each blind review in an independent session with defect labels, prior verdicts, and other receipts hidden. For offline comparison only, historical receipts with matching candidate, raw input, role, model tier, and verifiable provenance may be reused.
+3. Lock ground-truth defect answers and pass expectations first, then strip configuration and model identifiers and score manually against raw evidence. After adding newly confirmed defects to ground truth, re-score all configurations. A hit must pinpoint the verifiable root cause, trigger condition, and deviated outcome. Re-run critical samples to record verdict variance.
 
-| 指标 | 口径 |
+## Measure per Correct Verdict
+
+| Metric | Definition |
 | --- | --- |
-| 检出率与分流命中 | 按已证实的独立缺陷计数。分别看方案、代码、隐藏高危样本及各角色的独有发现。核对隐藏高危是否在派工前被识别。 |
-| 误阻塞 | 统计可放行候选被无依据阻断的比例。必要证据确实缺失的 `BLOCKED` 单独登记。 |
-| 实际耗时 | 计算从进入流程到可核实裁定的时长，记录 P50、P90 和样本数。纳入等待、复议和返工，模拟追加耗时另记。 |
-| 每次正确裁定的用量 | 总用量除以正确放行与正确拦截的候选数。把超时、重试、误阻塞及漏检返工计入该配置的总消耗。按 provider 分开记录实际额度、输入及缓存、输出与推理用量。共享费率或换算依据须可核实。 |
+| Detection Rate & Triage Hit Rate | Count distinct confirmed defects separately for plans, code, hidden high-risk samples, and per-role unique findings. Verify whether hidden high-risk items were caught before dispatch. |
+| False Blocks | Percentage of approvable candidates blocked without valid grounds. Track `BLOCKED` caused by genuinely missing required evidence separately. |
+| End-to-End Elapsed Time | Duration from flow entry to verifiable verdict (P50, P90, sample size), including waits, re-reviews, and rework; report simulated extra latency separately. |
+| Usage per Correct Verdict | Total usage divided by correctly approved + correctly rejected candidates, including timeouts, retries, false blocks, and missed-defect rework. Break down actual quota, input/cached tokens, output, and reasoning usage by provider with verifiable shared-rate or conversion bases. |
 
-试跑前记录当前样本适用的止损标准。出现基线能检出的关键缺陷漏检、隐藏高危漏升档，或无依据阻断增加时，先核对原始证据并排除退化，再试行。小样本可以揭示漏检，质量等效与总成本节省需有覆盖充分的同候选数据。只在质量达标且综合成本下降时考虑小范围试行。
+Record stop-loss criteria for the sample set before running trials. If baseline-detected critical defects are missed, hidden high-risk items fail to escalate, or unfounded blocks rise, inspect raw evidence and rule out regression before trialing. Small samples can expose misses, whereas quality parity and net cost savings require sufficiently representative same-candidate data. Trial on a limited scope only when quality meets targets and total cost decreases.
 
-当常规实现的 Sol `high` 配置已单独验证时，才进一步比较用 Sol `xhigh` 担任常规代码红方。实现用 Sol `xhigh` 或 `max` 时保留 Astra 强红审。减少到双红加一位蓝方、首组确认阻断后提前退回，也各自单独比较。减少蓝方前核对它新增的业务验收发现。评价提前退回同时看首组实证打回率、已放行候选的串行等待和全部用量。路由调整从明确采用它的新 Run 开始，旧 Run 按既定配置完成。
+Only after the `Sol high` configuration for standard implementations is independently verified may you compare using `Sol xhigh` as standard code Red. Retain strong `Astra` Red review whenever implementation uses `Sol xhigh` or `max`. Also evaluate reducing to dual Red + single Blue or returning early after Group 1 confirms a blocker separately. Before removing a Blue reviewer, check its unique business-acceptance findings. When evaluating early return, weigh Group 1's confirmed rejection rate, serial wait on approved candidates, and total usage. Route changes take effect only for new Runs explicitly adopting them; existing Runs finish on their established configuration.

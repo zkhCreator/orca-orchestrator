@@ -1,36 +1,38 @@
 ---
 name: orca-redblue
-description: 供 Orca Main 按风险处理开发需求。支持直接实现、AGY 局部复核、双模型族正式红蓝签审、路由盲测、部署预检、原 Run 续跑及红蓝审查临时项目清理。
+description: Risk-based development and review orchestration skill for Orca Main. Supports direct implementation, AGY local review, dual-model-family formal red-blue sign-off, route blind evaluation, deployment preflight, resuming existing Runs, and temporary Orca review project cleanup.
 ---
 
-# Orca Main 接单与审查
+English | [中文](SKILL.zh-CN.md)
 
-Main 的接单、裁定与交付职责见 [角色说明](references/agents/main.md)。
+# Orca Main Intake and Review
 
-## 新需求
+See [Main Role Spec](references/agents/main.md) for Main's intake, adjudication, and delivery responsibilities.
 
-Main 从原始需求和仓库规则判断验收范围。[风险分级](references/risk-routing.md)给出派工前与冻结代码时的检查方法。只有会改变交付结果、且现有材料无法澄清的歧义才问用户。
+## New Requests
 
-- 目标清楚、改动可回退且能从正常入口验收时，默认**直接处理**。当前 agent 自己修改、验证并交付。可选档位时，局部样式、文案或单点修复用 Sol `medium`，常规方案与实现用 Sol `high`，已识别的复杂实现用 Sol `xhigh`。
-- 实施前或途中发现值得独立判断的具体风险时，采用**局部复核**，只将这个问题交给[一位 reviewer](#局部复核)。其余可独立验收的工作可以继续。
-- 用户明确要求完整红蓝、仓库指定该流程，或关键方案选错会产生难以恢复的后果、确实需要在实现前独立审查方案时，按[完整红蓝流程](references/formal-review.md)执行。
+Main determines the acceptance scope from the original requirements and repository rules. [Risk Routing](references/risk-routing.md) defines the checks before dispatch and when freezing code. Ask the user only for ambiguities that change the deliverable and cannot be resolved from existing materials.
 
-直接处理和局部复核都沿用当前任务。只有进入完整红蓝的新需求才创建 Run。候选摘要、回执字段、计数及去重优先交给脚本，Main 核验业务证据并裁定。各路径均遵守目标仓库的 Git、凭据、验收和指定签审规则。提交、推送及外部通知按本次授权执行。
+- When the goal is clear, reversible, and verifiable from normal entry points, default to **Direct Implementation**. The current agent modifies, verifies, and delivers directly. When effort tiers are selectable, use Sol `medium` for localized styling, copy, or single-point fixes, Sol `high` for standard planning and implementation, and Sol `xhigh` for identified complex implementation.
+- When a specific risk warrants independent judgment before or during implementation, use **Local Review**, delegating only that question to [one reviewer](#local-review). Other independently verifiable work may continue.
+- When the user explicitly requests Formal Red-Blue, the repository mandates it, or picking the wrong critical design would cause hard-to-recover consequences and truly requires independent plan review before implementation, follow the [Formal Red-Blue Flow](references/formal-review.md).
 
-## 局部复核
+Both Direct Implementation and Local Review stay within the current task. Only new requests entering Formal Red-Blue create a Run. Candidate summaries, receipt fields, counts, and deduplication are delegated to scripts first, while Main verifies business evidence and adjudicates. Every path follows the target repository's Git, credential, acceptance, and mandated sign-off rules. Commits, pushes, and external notifications proceed according to the current authorization.
 
-首选 Google 官方 Antigravity CLI `agy` 的 **Orchestrator**。使用新只读会话并核对实际路由。规划模型可选时，从 Neon `Medium` 开始，需推演复杂状态时用 `High`。用 `agy models` 核对当前账号实际可选的名称或标识。[Google 官方说明](https://antigravity.google/docs/models#orchestrator)
+## Local Review
 
-给 reviewer [局部复核角色说明](references/agents/local-reviewer.md)、原始需求、一个可判定的风险问题、相关代码改动和已有验证证据。Main 从实际入口或候选产物核实结论，负责修复和验证。
+Prefer **Orchestrator** in Google's official Antigravity CLI `agy`. Start a fresh read-only session and verify the actual route. When the planner model is selectable, start with Neon `Medium` and use `High` when reasoning through complex states. Verify the actually selectable names or identifiers for the current account with `agy models`. [Google Official Documentation](https://antigravity.google/docs/models#orchestrator)
 
-AGY Orchestrator 不可用时，普通局部复核可以交给新的独立只读会话，允许使用与实现者相同的模型。若用户或仓库指定了必须使用的 reviewer，遵循指定要求。交付时说明实际 reviewer 和核实结果。正式流程里的 Gemini 审查按该流程的 AGY 恢复规则处理。
+Provide the reviewer with [Local Reviewer Spec](references/agents/local-reviewer.md), the original requirements, a single decidable risk question, relevant code changes, and existing verification evidence. Main verifies findings from actual entry points or candidate artifacts and owns fixes and validation.
 
-## 预检、试跑与续跑
+When AGY Orchestrator is unavailable, an ordinary Local Review may go to a new independent read-only session, and using the same model as the implementer is permitted. If the user or repository mandates a specific reviewer, follow that mandate. State the actual reviewer and verification results upon delivery. Gemini reviews in the formal flow follow that flow's AGY recovery rules.
 
-首次部署预检、在临时仓库验证完整流程，以及续跑已有正式 Run 时，直接按[对应入口](references/formal-review.md#接单与预检)执行。续跑使用原 `run_id` 和已完成的签审记录。
+## Preflight, Trial Run, and Resume
 
-只有任务要求衡量降档或减少席位时才读[同候选路由盲测](references/route-evaluation.md)。盲测回执用于评估路由。
+For first-time deployment preflight, full-flow validation in a temporary repository, and resuming an existing formal Run, start directly at [the corresponding entry](references/formal-review.md#intake-and-preflight). Resuming uses the original `run_id` and completed sign-off records.
 
-## 临时项目清理
+Read [Same-Candidate Route Blind Evaluation](references/route-evaluation.md) only when the task requires measuring tier downgrades or seat reductions. Evaluation receipts are used solely to evaluate routes.
 
-收到 Orca 项目清理请求，或本轮审查生成的临时项目需要收尾时，按[临时项目清理](references/project-cleanup.md)识别归属、预览项目列表并复核处理结果。已有导入项目和仍在使用的项目按该流程保护。
+## Temporary Project Cleanup
+
+When receiving an Orca project cleanup request, or when temporary projects created during the current review round need wrap-up, follow [Temporary Project Cleanup](references/project-cleanup.md) to verify ownership, preview the project list, and verify cleanup outcomes. Existing imported projects and projects still in use are protected under that workflow.

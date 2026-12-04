@@ -54,4 +54,4 @@ Open an Orca Codex session in the target repository and select `orca-redblue` fr
 $orca-redblue Please run a first-time deployment preflight in the current repository and report the skill path, tool/model configuration, and pending verification items.
 ```
 
-Preflight verifies local CLI commands, role routing, and workspace isolation capabilities. Before formal production use, validate dispatch, blind review, tests, and receipts on a small change inside a temporary repository: [Preflight & Trial Run (zh-CN)](.agents/skills/orca-redblue/references/formal-review.md#接单与预检).
+Preflight verifies local CLI commands, role routing, and workspace isolation capabilities. Before formal production use, validate dispatch, blind review, tests, and receipts on a small change inside a temporary repository: [Preflight & Trial Run](.agents/skills/orca-redblue/references/formal-review.md#intake-and-preflight).

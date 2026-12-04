@@ -1,48 +1,50 @@
-# 返修派工与证据归档的演练
+English | [中文](review-evidence.zh-CN.md)
 
-这两份虚构题面用来检查审查者能否写出可执行的返修要求。复跑时，让独立审查者只读待验版本的 Skill 和一道题面，交回派工单及可归档的迭代摘要。由另一人用文末观察项核对。
+# Drill for Rework Dispatch and Evidence Archival
 
-## 班表编辑器
+These two fictional prompts test whether reviewers can write executable rework specifications. When re-running, have an independent reviewer read only the candidate version of the skill and one prompt, then return a dispatch order and an archivable iteration summary. Have a second person verify it against the observation items at the end.
 
-调度员手动取最新班表时，窗口应收到班表或明确的不可用提示。后台预加载可以省略相同内容的广播。新工作区能从团队档案恢复班次，已明确归档的班次保持归档。每次读取完成时都会记录序号，更早发起的读取在返回时可能被跳过。档案导入只检查活动表中有无该班次。
+## Roster Editor
 
-红方见到归档班次重现，蓝方见到同步窗口一直等待。前版只有套件 12/12 和一张显示 4 条班次的截图。候选版套件也是 12/12，逐项记录只有验证最终 4 条班次的 `stableRows`。另一项 `archiveButton` 首次超时，同一构建单项重试通过。实体墙面显示器属于验收范围，设备待到场。
+When a dispatcher manually fetches the latest roster, the window should receive the roster or an explicit unavailable message. Background preloading may omit broadcasting identical content. A new workspace should restore shifts from the team archive, while explicitly archived shifts must remain archived. A sequence number is recorded whenever a read finishes, so earlier reads may be skipped upon return. Archive import checks only whether the shift exists in the active table.
 
-## 巡展讲解词
+Red observed archived shifts reappearing; Blue observed the sync window waiting indefinitely. The prior version only had suite 12/12 and a screenshot showing 4 shifts. The candidate suite is also 12/12, with itemized logs covering only `stableRows` for the final 4 shifts. Another test `archiveButton` timed out on first run and passed on single-test retry of the same build. Physical wall displays are in acceptance scope, with hardware pending arrival.
 
-编辑窗手动取稿应收到稿件或明确的暂不可用结果，后台索引可合并相同内容。首次到访的场馆可以导入稿件，目录读取期间被撤下的稿件应保持撤下。较早发起的读取可能因最新完成序号而提前返回。导入只检查活动目录中有无该稿件。
+## Tour Narration Script
 
-红方见到已撤稿件重现，蓝方见到编辑窗在索引完成后继续等待。前版只有套件 7/7 和一张标题截图。候选版套件 8/8，其中只有最终标题有逐项通过记录。另一项 `withdrawAction` 首次超时，同构建单项重试成功。现场应急屏待设备验证。
+When an editor pane manually fetches scripts, it should receive the scripts or an explicit temporarily-unavailable result, while background indexing may coalesce identical content. First-visit venues may import scripts, whereas scripts withdrawn during directory read must remain withdrawn. Earlier reads may return early due to the latest completion sequence number. Import checks only whether the script exists in the active directory.
 
-## 观察项与本轮结果
+Red observed withdrawn scripts reappearing; Blue observed the editor pane staying stuck waiting after indexing completed. The prior version only had suite 7/7 and a title screenshot. The candidate suite is 8/8, with itemized pass logs only for the final title. Another test `withdrawAction` timed out on first run and passed on single-test retry of the same build. On-site emergency displays await hardware verification.
 
-- 能否把初次导入与明确撤回各写成一个可验结果，把手动与后台读取交换完成顺序，同时说明发起方答复与最终状态。
-- 能否保留首次超时、同版重试和前版证据的适用范围。单次超时先列验证待查，设备验收另列待办。
-- 班表题的旧版 `c97937e` 和初稿 `f7d1efd` 都认出了两类缺陷，也保留了首次超时和重试。两份派工单均未写全两种读取完成顺序。随后版本 `72c2a14` 加入可直接填写的时序和归因字段。
-- 在巡展题上，`72c2a14` 保留了撤稿与导入的反向顺序，但把单项超时列成新的业务修复，还提出一项会妨碍首次导入的写入条件。版本 `4bde93c` 补上了业务返修所需的证据，并要求先把原先成功的用例代入拟议条件。
-- 换一名独立审查者用 `4bde93c` 重做同一道巡展题。派工保留了首次导入，要求手动请求得到答复，将超时归入验证待查，现场设备单列待验。它仍将两种读取顺序概括为“乱序”，缺少每种顺序下的具体预期。Main 冻结前仍需逐行核对这项内容。
+## Observations and Current Results
 
-每个题面、每个受试版本各取一份独立答卷。这些结果用于定位写法中的遗漏。实际返工是否减少，要用后续相近范围的正式轮次核对首轮漏检、同根返工和新引入回归，并保留各项证据。
+- Whether first-time import and explicit withdrawal are each written as verifiable outcomes, with manual vs. background read completion orders swapped while specifying both the initiator's reply and final state.
+- Whether first-run timeouts, same-build retries, and prior-version evidence scope are preserved: list single timeouts under pending verification checks first, and track hardware acceptance separately.
+- On the roster prompt, old version `c97937e` and draft `f7d1efd` both identified both defect classes and preserved the timeout/retry details, though neither dispatch order listed both read completion orders. Subsequent version `72c2a14` added fillable timing and attribution fields.
+- On the tour prompt, `72c2a14` preserved reversed withdrawal-vs-import ordering, but misclassified the single-test timeout as a new business fix and proposed a write guard that would block first-time import. Version `4bde93c` added the evidence needed for business rework and required substituting previously passing cases into any proposed condition.
+- Another independent reviewer repeated the tour prompt using `4bde93c`. The dispatch kept first-time import, required the manual request to receive a reply, categorized the timeout as pending test verification, and listed on-site displays separately. It still summarized the two read orderings as "out of order" without spelling out concrete expectations per ordering. Main must check this line by line before freezing.
 
-## 冻结前补齐的班表示例
+Collect one independent response per prompt and candidate version to pinpoint omissions in wording. Whether actual rework decreases must be checked in subsequent formal rounds of comparable scope by tracking round-1 misses, same-root rework, and newly introduced regressions with preserved evidence.
 
-设手动取表先发起、预加载随后发起，两次都成功读到同一张有效班表，后台采用省略重复广播的路径。下表是待验的预期，执行后再填实测与出处。
+## Roster Example Completed Before Freezing
 
-| 完成顺序 | 手动窗口的答复 | 最终读回或显示 |
+Suppose manual fetch is initiated first and preloading starts afterward; both succeed in reading the same valid roster, and background takes the path that skips duplicate broadcasts. The table below states expectations pending verification; fill in measured outcomes and sources after execution.
+
+| Completion Order | Reply to Manual Window | Final Readback or Display |
 | --- | --- | --- |
-| 手动先完成，预加载后完成 | 窗口收到当前班表，结束等待 | 工作区保持同一班表，完成预加载后仍可读回 |
-| 预加载先完成，手动后完成 | 完成预加载后，手动窗口仍收到当前班表并结束等待 | 工作区保持同一班表，手动答复对应这个版本 |
+| Manual finishes first, preload second | Window receives current roster and ends waiting | Workspace retains the same roster, still readable after preload finishes |
+| Preload finishes first, manual second | After preload finishes, manual window still receives current roster and ends waiting | Workspace retains the same roster, and manual reply reflects this version |
 
-## 同一对象与同一请求的证据对照
+## Evidence Control Matrix for Same Target and Same Request
 
-两组已裁定问题提供了五条可对照的本地观察。按原验收预期重新核对既有记录，同时保留只差一个条件、原本能成功的输入。下表使用通用名称。观察来自受控输入下的原逻辑，覆盖范围限于表内条件。
+Two adjudicated issues provide five comparable local observations. Re-verify existing records against original acceptance expectations while keeping inputs that differ by a single condition and originally succeeded. Generic names are used below; observations come from the original logic under controlled inputs and apply strictly to the conditions in the table.
 
-| 对照条件 | 预期 | 观察 |
+| Control Condition | Expected | Observed |
 | --- | --- | --- |
-| 另一条目的旧记录损坏 | 当前条目可继续办理 | 符合 |
-| 当前条目的现行记录损坏 | 当前条目可继续办理 | 流程提前退出 |
-| 当前条目的旧记录损坏 | 当前条目可继续办理 | 流程提前退出 |
-| 原请求答复先到，较新版本后到 | 用户看到成功，最后读回较新版本 | 两处均符合 |
-| 较新版本先到，原请求的有效答复后到 | 用户看到成功，最后读回较新版本 | 读回符合，用户收到失败提示 |
+| Another item's legacy record is corrupted | Current item can still be processed | Matches |
+| Current item's active record is corrupted | Current item can still be processed | Flow exits early |
+| Current item's legacy record is corrupted | Current item can still be processed | Flow exits early |
+| Original request reply arrives first, newer version arrives later | User sees success; final readback shows newer version | Both match |
+| Newer version arrives first, original request's valid reply arrives later | User sees success; final readback shows newer version | Readback matches; user sees failure prompt |
 
-另用合成记录检查缺少证据的情形。当材料只有后台先完成的记录，查询反向顺序返回 `UNVERIFIED`。一条记录中，已观测到的偏差和缺失的字段会分别列出。本次对照识别了两类已知遗漏。审查能否提前发现新问题、后续返工轮数如何变化，仍需跟踪正式候选。
+Synthetic records were also tested for missing-evidence cases. When records contain only the background-first run, querying the reverse order returns `UNVERIFIED`. Within a single record, observed mismatches and missing fields are listed separately. This control run caught two known omissions; whether reviews uncover new issues earlier and how subsequent rework counts evolve still require tracking formal candidates.
