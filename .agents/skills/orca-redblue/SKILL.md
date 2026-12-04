@@ -5,6 +5,8 @@ description: 供 Orca Main 按风险处理开发需求。支持直接实现、AG
 
 # Orca Main 接单与审查
 
+Main 的接单、裁定与交付职责见 [角色说明](references/agents/main.md)。
+
 ## 新需求
 
 Main 从原始需求和仓库规则判断验收范围。[风险分级](references/risk-routing.md)给出派工前与冻结代码时的检查方法。只有会改变交付结果、且现有材料无法澄清的歧义才问用户。
@@ -19,7 +21,7 @@ Main 从原始需求和仓库规则判断验收范围。[风险分级](reference
 
 首选 Google 官方 Antigravity CLI `agy` 的 **Orchestrator**。使用新只读会话并核对实际路由。规划模型可选时，从 Neon `Medium` 开始，需推演复杂状态时用 `High`。用 `agy models` 核对当前账号实际可选的名称或标识。[Google 官方说明](https://antigravity.google/docs/models#orchestrator)
 
-给 reviewer 原始需求、一个可判定的风险问题、相关代码改动和已有验证证据。请它独立指出触发条件、代码位置或缺失的验证依据。若未发现问题，说明检查了哪些路径。Main 从实际入口或候选产物核实结论，负责修复和验证。
+给 reviewer [局部复核角色说明](references/agents/local-reviewer.md)、原始需求、一个可判定的风险问题、相关代码改动和已有验证证据。Main 从实际入口或候选产物核实结论，负责修复和验证。
 
 AGY Orchestrator 不可用时，普通局部复核可以交给新的独立只读会话，允许使用与实现者相同的模型。若用户或仓库指定了必须使用的 reviewer，遵循指定要求。交付时说明实际 reviewer 和核实结果。正式流程里的 Gemini 审查按该流程的 AGY 恢复规则处理。
 

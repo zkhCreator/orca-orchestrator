@@ -19,11 +19,11 @@ Main 按本页协调完整红蓝的方案、实现、签审和交付。部署预
 
 | 角色 | 指定路由 | 工作与签审权限 |
 | --- | --- | --- |
-| Main、方案作者及方案返修者 | Codex 原生 · `<审查模型>` · `max` | 处理方案、证据冲突与放行。方案交给独立 reviewer 签审。 |
-| 第一组 · Gemini 红方、Gemini 蓝方 | Google 官方 Antigravity CLI `agy` → 官方账号实际可用的 Gemini | 两位并行盲审，各自使用新的只读会话。每份回执须由对应的官方 Gemini 会话签发。 |
-| 第二组 · Astra 红方、Astra 蓝方 | Codex 原生 · 部署指定的 Astra 型号 · `max` | 两位并行盲审，各自使用新的只读会话，各交一份回执。 |
-| 实现与代码返修 | Codex 原生 · `<实现模型>` · `max` | 按已通过的方案实现和返修，交回按模块分组的改动及对应验证结果。实现者不得签审自己的代码。 |
-| 简单执行 | 脚本优先。需模型理解的限定文本任务优先用部署可用的 Sol `low` | 已有授权且确需 OpenAI API 时，为该进程指定部署选定的 provider 与实际模型选择器。权限限于该机械子任务。 |
+| [Main](agents/main.md)、[方案作者及方案返修者](agents/planner.md) | Codex 原生 · `<审查模型>` · `max` | 处理方案、证据冲突与放行。方案交给独立 reviewer 签审。 |
+| 第一组 · [Gemini 红方](agents/gemini-red.md)、[Gemini 蓝方](agents/gemini-blue.md) | Google 官方 Antigravity CLI `agy` → 官方账号实际可用的 Gemini | 两位并行盲审，各自使用新的只读会话。每份回执须由对应的官方 Gemini 会话签发。 |
+| 第二组 · [Astra 红方](agents/astra-red.md)、[Astra 蓝方](agents/astra-blue.md) | Codex 原生 · 部署指定的 Astra 型号 · `max` | 两位并行盲审，各自使用新的只读会话，各交一份回执。 |
+| [实现与代码返修](agents/implementer.md) | Codex 原生 · `<实现模型>` · `max` | 按已通过的方案实现和返修，交回按模块分组的改动及对应验证结果。实现者不得签审自己的代码。 |
+| [简单执行](agents/simple-execution.md) | 脚本优先。需模型理解的限定文本任务优先用部署可用的 Sol `low` | 已有授权且确需 OpenAI API 时，为该进程指定部署选定的 provider 与实际模型选择器。权限限于该机械子任务。 |
 
 
 用本地脚本核对候选摘要、回执身份和阶段计数，汇总同组的两份回执后再做语义裁定。隔离或安全问题收到即处理。在已有工具可分流时，常规摘要才交给 Sol `medium`。Main 根据原始证据判定业务缺陷、证据充分性和门禁。
@@ -40,7 +40,7 @@ Main 按本页协调完整红蓝的方案、实现、签审和交付。部署预
 
 1. 获准开单后，使用 `orca orchestration run-create --environment local --objective "<目标>" --json`。用 `task-create --run <run_id> --spec-file <规格>` 建立当前阶段的任务，用 `worker-start --run <run_id> --task <task_id>` 派工。本地运行时，Task 和 Worker 命令均带 `--environment local`。记录返回的 Run、Task、Dispatch 和实际会话标识。
 2. 为每个 Worker 指定相应工作区。实现可用 `--worktree new-child --base-branch <已确认的基线>`，审查只能指向已核实隔离的快照。Codex Worker 用 `--agent codex --model <实际模型> --effort <角色档位>`。AGY 的 `--agent antigravity --model <Gemini ID>` 需核实实际启动的是官方 `agy`。逐进程选择 provider 或隔离参数时，参阅 `orca skills get orchestration --reference references/low-level-topology.md`，在目标位置按角色路由启动全新会话，再以 `worker-start --task <task_id> --terminal <handle>` 纳入监督。每轮审查使用全新 handle。
-3. 为本轮生成一份内容冻结、可校验摘要的审查包。包内仅有同一候选、验收标准和适用仓库规则。代码候选附同基线的完整改动及脱敏测试证据。四位 reviewer 各自取得同一份冻结材料的限读快照，只附自己的角色说明。两组的红方均找反例、失效路径和回归，蓝方均逐项核对验收条件及证据。派工说明写清已证实缺陷和待实测条件分别填入哪个回执栏。代码审查先读文件头的目的、职责、输入输出、边界和非目标。
+3. 为本轮生成一份内容冻结、可校验摘要的审查包。包内仅有同一候选、验收标准和适用仓库规则。代码候选附同基线的完整改动及脱敏测试证据。四位 reviewer 各自取得同一份冻结材料的限读快照，Task 规格附上该 reviewer 自己的[角色说明](#角色与路由)正文。两组的红方均找反例、失效路径和回归，蓝方均逐项核对验收条件及证据。派工说明写清已证实缺陷和待实测条件分别填入哪个回执栏。代码审查先读文件头的目的、职责、输入输出、边界和非目标。
 4. 验证实际可读范围和工具能力。快照不得暴露原工作树、Git 历史、越界链接、Main/开发者对话、记忆、索引、上轮报告、另一位 reviewer 的报告或可查询这些内容的工具。Reviewer 只向 Main 交回执，不能改候选。新终端、新 worktree、只读写权限或提示词本身都不足以证明隔离。在授权试跑中用无敏感的对照标记检查越界读取、自动注入和写入限制。任一项无法隔离或核实，在发真实候选前停在 `BLOCKED`。
 5. Main 先并行派 Gemini 红方和蓝方。两份回执均由对应角色签发、绑定当前阶段的同一 `candidate_id` 并显式 `PASS` 后，才并行派 Astra 红方和蓝方。四个角色分别建 Task，独立向 Main 交回执。各方的结论只由 Main 核证，后审者也只看到原始冻结材料。收到 Orca 回执后推进，没有待处理事件就结束当前轮次，等 Orca 唤醒。不要用定时任务或轮询脚本。
 
