@@ -54,7 +54,7 @@ orca orchestration worker-start --help
 $orca-redblue 请在当前仓库做首次部署预检，报告 Skill 路径、工具与模型配置以及待验证项。
 ```
 
-预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑](.agents/skills/orca-redblue/references/formal-review.zh-CN.md#接单与预检)
+预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑 (EN)](.agents/skills/orca-redblue/references/formal-review.md#intake-and-preflight)
 
 ## 可选本机扩展
 
@@ -65,4 +65,4 @@ mkdir -p ~/.codex/skills
 cp -R /path/to/orca-orchestrator/extensions/agy-cockpit-accounts ~/.codex/skills/agy-cockpit-accounts
 ```
 
-具体说明与核验规则见 [extensions/agy-cockpit-accounts/SKILL.zh-CN.md](extensions/agy-cockpit-accounts/SKILL.zh-CN.md)。
+具体说明与核验规则见 [extensions/agy-cockpit-accounts/SKILL.md](extensions/agy-cockpit-accounts/SKILL.md)（英文单一版本）。

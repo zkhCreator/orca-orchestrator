@@ -1,5 +1,3 @@
-English | [中文](agy-accounts.zh-CN.md)
-
 # AGY Account Selection and Task Restart
 
 Main runs this procedure before dispatching official Gemini reviews for plans or code, and when recovering from explicit account or model quota errors mid-run. Within the deployer's authorized account list, Main defaults to directly confirming account selection and routine "continue using AGY with this account" authorization. Review tool permissions remain read-only blind-review scoped; purchasing credits, adding new accounts, or entering passwords/captchas is outside this authorization.

@@ -3,8 +3,6 @@ name: agy-cockpit-accounts
 description: Optional local extension for checking and selecting authorized Antigravity (AGY) accounts via Cockpit Tools or cockpit-cli when using orca-redblue locally. Not included in the default orca-redblue skill.
 ---
 
-English | [中文](SKILL.zh-CN.md)
-
 # AGY Cockpit Tools Account Extension
 
 > [!NOTE]

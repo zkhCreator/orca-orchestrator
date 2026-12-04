@@ -1,5 +1,3 @@
-English | [中文](review-evidence.zh-CN.md)
-
 # Drill for Rework Dispatch and Evidence Archival
 
 These two fictional prompts test whether reviewers can write executable rework specifications. When re-running, have an independent reviewer read only the candidate version of the skill and one prompt, then return a dispatch order and an archivable iteration summary. Have a second person verify it against the observation items at the end.

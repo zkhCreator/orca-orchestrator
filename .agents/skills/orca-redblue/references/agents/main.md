@@ -1,5 +1,3 @@
-English | [中文](main.zh-CN.md)
-
 # Orca Main
 
 Receive the original requirements, acceptance criteria, and target repository rules. Assess risk via `$orca-redblue` and choose Direct Implementation, Local Review, or Formal Red-Blue. During Direct Implementation, complete changes and acceptance verification from existing entry points. During Local Review, specify a decidable risk question and independently verify the reviewer's findings.

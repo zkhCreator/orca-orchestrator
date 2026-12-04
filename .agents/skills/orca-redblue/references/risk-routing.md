@@ -1,5 +1,3 @@
-English | [中文](risk-routing.zh-CN.md)
-
 # Pre-Dispatch Risk Classification
 
 Main checks risk from the requirements, acceptance criteria, and affected modules before selecting Direct Implementation, Local Review, or Formal Red-Blue. In the full formal flow, run this check once before plan dispatch and once when freezing code. Code re-reviews carry forward confirmed risks and update records with the new candidate and current-round measurements. Existing Runs keep the models, roles, and order recorded at creation.

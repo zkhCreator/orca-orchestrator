@@ -4,7 +4,9 @@
 
 `orca-redblue` 是给 Orca Main 使用的开发与审查技能。Main 接收需求，按风险选择直接实现、局部复核或完整红蓝审查。
 
-[安装说明](INSTALL.zh-CN.md) · [技能入口](.agents/skills/orca-redblue/SKILL.zh-CN.md) · [完整红蓝流程](.agents/skills/orca-redblue/references/formal-review.zh-CN.md)
+[安装说明](INSTALL.zh-CN.md) · [技能入口 (EN)](.agents/skills/orca-redblue/SKILL.md) · [完整红蓝流程 (EN)](.agents/skills/orca-redblue/references/formal-review.md)
+
+> Skill 内部规范、角色正文与参考文档统一以英文单一版本维护；顶层 `README` 与 `INSTALL` 提供中英文双语导读。
 
 ## 使用
 
@@ -184,7 +186,7 @@ sequenceDiagram
 2. **P2 · 风险分级与失败保守升档**：派工前（`plan`）与冻结代码时（`code`）均须核对 6 项业务风险事实并运行 `check_review_risk.py`。命中任一敏感信号、同问题实测返修达 2 轮、资料缺失/未知，或脚本返回退出码 `2` 时，一律按 `elevated` 处理（只升不降）。
 3. **P3 · 按执行路径与角色的基线优先级**：遵循下表定义的默认模型、档位与降级顺序。
 4. **P4 · 路由硬核验与禁止静默替换**：派工前静态核对（`codex debug models --bundled`、`agy models`、API 目录、非敏感配置）与实际请求回执须与预期路由一致（会话标题、模型自述及 `--model` 入参均不足以作证）。出现不符或无法核实时，受影响门禁标记为 `BLOCKED`，**禁止静默跨模型或跨模型族替换**。
-5. **P5 · 降档仅限离线盲测验证**：正式流程的降档或减少席位必须先在[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.zh-CN.md)中以同候选数据验证无质量退化，且调整仅对明确采纳的新 Run 生效。
+5. **P5 · 降档仅限离线盲测验证**：正式流程的降档或减少席位必须先在[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)中以同候选数据验证无质量退化，且调整仅对明确采纳的新 Run 生效。
 
 ### 按执行路径与角色的模型及档位优先级
 
@@ -200,18 +202,18 @@ sequenceDiagram
 
 ### AGY 账号选择与 OpenAI API 异常回退优先级
 
-- **AGY 账号选择优先级**（见 [AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.zh-CN.md)）：
+- **AGY 账号选择优先级**（见 [AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)）：
   1. 当前官方 `agy` 已登录账号若在部署者授权列表中，且目标 Gemini 池的**所有适用窗口**（如 `5h` 与 `weekly`）剩余额度均 `> 0` → **优先沿用**。
   2. 否则按授权列表顺序选择下一个所有适用窗口均 `> 0` 的账号，并在实际启动器上下文重新核对账号与模型额度（`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`）。
   3. 若列表中所有授权账号均无可用额度 → 保留现场与未完成门禁，标记 `BLOCKED` 等待恢复。
-- **OpenAI API 异常恢复优先级**（见 [OpenAI API 异常恢复](.agents/skills/orca-redblue/references/formal-review.zh-CN.md#openai-api-异常恢复)）：
+- **OpenAI API 异常恢复优先级**（见 [OpenAI API 异常恢复](.agents/skills/orca-redblue/references/formal-review.md#openai-api-exception-recovery)）：
   1. 任务使用 OpenAI API 遇额度耗尽、限流、连接中断或服务错误时，先对账已有回执与远端状态，确认原尝试已结束或隔离。
   2. 默认切回**原生 Codex**，在同一 Run、同一 Task 下通过新 Dispatch 接续，严格保持原有模型与推理档位。
   3. 若原生 Codex 无法执行所要求模型/档位，或通道持续不可用 → 保留已完成工作并标记 `BLOCKED`。
 
 ### 离线盲测中的降档探索顺序
 
-只有在明确开展[同候选路由盲测](.agents/skills/orca-redblue/references/route-evaluation.zh-CN.md)时，才允许按以下顺序依次对比，未证实等效前不得用于正式基线：
+只有在明确开展[同候选路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)时，才允许按以下顺序依次对比，未证实等效前不得用于正式基线：
 
 1. 仅从 `risk = standard` 候选抽取脱敏包，先对比将 Codex 蓝方从 `Astra max` 调整为 `Sol high`。
 2. 仅当常规实现的 `Sol high` 配置已单独验证通过后，再进一步评估用 `Sol xhigh` 担任常规代码红方。
@@ -223,23 +225,23 @@ sequenceDiagram
 
 | 角色 | 接手时机 | 交回结果 |
 | --- | --- | --- |
-| [Orca Main](.agents/skills/orca-redblue/references/agents/main.zh-CN.md) | 收到开发需求或续跑交接 | 风险决策、证据裁定和交付记录。 |
-| [方案作者](.agents/skills/orca-redblue/references/agents/planner.zh-CN.md) | 完整红蓝的方案阶段与方案返修 | 可冻结、可验收的方案。 |
-| [实现者](.agents/skills/orca-redblue/references/agents/implementer.zh-CN.md) | 方案签审通过后与代码返修 | 改动、模块分组和对应的验证结果。 |
-| [局部复核 reviewer](.agents/skills/orca-redblue/references/agents/local-reviewer.zh-CN.md) | 一个具体风险需要独立判断 | 针对该问题的可核实发现。 |
-| [Gemini 红方](.agents/skills/orca-redblue/references/agents/gemini-red.zh-CN.md) | 方案或代码候选进入第一组签审 | 反例、失效路径、回归及带证据的结论。 |
-| [Gemini 蓝方](.agents/skills/orca-redblue/references/agents/gemini-blue.zh-CN.md) | 与 Gemini 红方并行 | 验收条件和证据的逐项核对及结论。 |
-| [Astra 红方](.agents/skills/orca-redblue/references/agents/astra-red.zh-CN.md) | 同一候选的两份 Gemini 回执通过后 | 独立复核反例、失效路径和回归。 |
-| [Astra 蓝方](.agents/skills/orca-redblue/references/agents/astra-blue.zh-CN.md) | 与 Astra 红方并行 | 独立复核验收条件、实际入口和证据。 |
-| [简单执行](.agents/skills/orca-redblue/references/agents/simple-execution.zh-CN.md) | 有可用脚本或范围明确的机械子任务 | 摘要、字段核对或计数及其来源。 |
+| [Orca Main](.agents/skills/orca-redblue/references/agents/main.md) | 收到开发需求或续跑交接 | 风险决策、证据裁定和交付记录。 |
+| [方案作者](.agents/skills/orca-redblue/references/agents/planner.md) | 完整红蓝的方案阶段与方案返修 | 可冻结、可验收的方案。 |
+| [实现者](.agents/skills/orca-redblue/references/agents/implementer.md) | 方案签审通过后与代码返修 | 改动、模块分组和对应的验证结果。 |
+| [局部复核 reviewer](.agents/skills/orca-redblue/references/agents/local-reviewer.md) | 一个具体风险需要独立判断 | 针对该问题的可核实发现。 |
+| [Gemini 红方](.agents/skills/orca-redblue/references/agents/gemini-red.md) | 方案或代码候选进入第一组签审 | 反例、失效路径、回归及带证据的结论。 |
+| [Gemini 蓝方](.agents/skills/orca-redblue/references/agents/gemini-blue.md) | 与 Gemini 红方并行 | 验收条件和证据的逐项核对及结论。 |
+| [Astra 红方](.agents/skills/orca-redblue/references/agents/astra-red.md) | 同一候选的两份 Gemini 回执通过后 | 独立复核反例、失效路径和回归。 |
+| [Astra 蓝方](.agents/skills/orca-redblue/references/agents/astra-blue.md) | 与 Astra 红方并行 | 独立复核验收条件、实际入口和证据。 |
+| [简单执行](.agents/skills/orca-redblue/references/agents/simple-execution.md) | 有可用脚本或范围明确的机械子任务 | 摘要、字段核对或计数及其来源。 |
 
-各角色的 provider、模型与档位按实际部署和 Run 约定核对。[正式角色与路由](.agents/skills/orca-redblue/references/formal-review.zh-CN.md#角色与路由)
+各角色的 provider、模型与档位按实际部署和 Run 约定核对。[正式角色与路由](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing)
 
-## 参考
+## 参考（以下 Skill 规范以英文单一版本维护）
 
-- 路由选择和本地风险检查。[风险分级](.agents/skills/orca-redblue/references/risk-routing.zh-CN.md)
-- 正式 Gemini 审查的额度核对和任务重启。[AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.zh-CN.md)
-- 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.zh-CN.md)
-- 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.zh-CN.md)
-- 试跑与审查 Run 生成的临时项目盘点、隐藏与注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.zh-CN.md)
-- 可选本机扩展（不包含在默认 Skill 中）：[Cockpit Tools AGY 选号辅助](extensions/agy-cockpit-accounts/SKILL.zh-CN.md)
+- 路由选择和本地风险检查。[风险分级](.agents/skills/orca-redblue/references/risk-routing.md)
+- 正式 Gemini 审查的额度核对和任务重启。[AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)
+- 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.md)
+- 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)
+- 试跑与审查 Run 生成的临时项目盘点、隐藏与注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.md)
+- 可选本机扩展（不包含在默认 Skill 中）：[Cockpit Tools AGY 选号辅助](extensions/agy-cockpit-accounts/SKILL.md)

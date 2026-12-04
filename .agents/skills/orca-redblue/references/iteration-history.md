@@ -1,5 +1,3 @@
-English | [中文](iteration-history.zh-CN.md)
-
 # First Review, Rework, and Per-Round Push
 
 ## From Requirements to Counterexamples

@@ -1,5 +1,3 @@
-English | [中文](project-cleanup.zh-CN.md)
-
 # Orca Temporary Project Cleanup
 
 Clean up local Orca project registrations created by probes, trial runs, or review Runs. Existing user projects, working directories, and Git data are protected, and standard cleanup preserves workspace sessions. Use preview mode for inventory only, and execute `--apply` within the verified scope when the user explicitly requests cleanup.

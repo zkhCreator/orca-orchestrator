@@ -3,8 +3,6 @@ name: orca-redblue
 description: Risk-based development and review orchestration skill for Orca Main. Supports direct implementation, AGY local review, dual-model-family formal red-blue sign-off, route blind evaluation, deployment preflight, resuming existing Runs, and temporary Orca review project cleanup.
 ---
 
-English | [中文](SKILL.zh-CN.md)
-
 # Orca Main Intake and Review
 
 See [Main Role Spec](references/agents/main.md) for Main's intake, adjudication, and delivery responsibilities.

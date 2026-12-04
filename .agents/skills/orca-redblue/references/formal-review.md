@@ -1,5 +1,3 @@
-English | [中文](formal-review.zh-CN.md)
-
 # Formal Red-Blue Review and Run Management
 
 Main coordinates planning, implementation, sign-off, and delivery for Formal Red-Blue per this guide. Deployment preflight, temporary repository trial runs, and resuming an existing Run use their respective entries.

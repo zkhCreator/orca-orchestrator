@@ -1,5 +1,3 @@
-English | [中文](route-evaluation.zh-CN.md)
-
 # Same-Candidate Route Blind Evaluation
 
 Use this guide when evaluating model tier downgrades or reviewer seat changes. First inspect [Current Formal Routing](formal-review.md#roles-and-routing) and confirm each role's provider, model, reasoning effort, and caching conditions from actual run records. Take baseline Gemini tiers from the corresponding session execution records. Keep materials and results sanitized, store evaluation records separately, and continue verifying candidate verdicts under the corresponding formal Run.
