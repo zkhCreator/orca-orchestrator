@@ -16,7 +16,7 @@ Invoke `$orca-redblue` in an Orca Codex session inside the target repository, at
 | Local Review | A specific risk warrants independent judgment | Main delegates read-only review to AGY Orchestrator first, verifies findings, and delivers. |
 | Formal Red-Blue | Requested by user/repo, or critical design needs independent sign-off | Plan must pass all 4 reviewers before coding; code must pass required tests and all 4 reviewers before delivery. |
 
-New formal Runs use **Sol `medium`** for Main. Main handles dispatches, receipts, and gate progression. An unresolved, complex evidence question goes to a [separate `max` session](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication) in the same Run. Each Plan and Code stage starts with **Gemini Red & Blue** in parallel. Once both return a matching `PASS` and blocking questions are resolved, Main dispatches **Astra Red & Blue** in parallel. Rework produces a new candidate ID and restarts sign-off from Gemini Red & Blue.
+New formal Runs use **Sol `medium`** for Main. Main handles dispatches, receipts, and gate progression, guided by [Convergence Control](.agents/skills/orca-redblue/references/convergence.md). Before creating monolithic Runs, Main checks intake decomposition bounds (`>= 3` high-risk subsystems, `> 120 KB`, `> 15` files, or `> 1,500` lines). High-risk modules run pre-Round-1 defect-class invariant self-tests (using real production paths rather than validation-bypassing mocks), and confirmed `P0`/`P1` regressions generalize into parameterized matrices across sibling entry points. Unresolved evidence conflicts or `P1` severity disputes go to a [separate `max` session](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication) in the same Run. Round 1 runs **Gemini Red & Blue** in parallel, then **Astra Red & Blue** in parallel on full frozen inputs (`> 64 KB` via read-only snapshot manifest only). Only confirmed `P0`/`P1` defects block and force rework (`P2`/`P3` items become Deferred Follow-ups). Round 2+ uses minimal **Delta Re-Review**, routes directly through the rejecting group first followed by one final Group 1 cumulative-delta confirmation pass, and pauses at a **Convergence Decision Gate** if any circuit breaker trips (`max_rounds = 3`, `max_same_root_reworks = 2`, non-monotonic convergence, or `2` consecutive infra failures).
 
 ## End-to-End UML
 
@@ -32,10 +32,10 @@ flowchart TD
     EntryType -->|"Temporary Project Cleanup"| CleanupOnly["Run cleanup_projects.py to preview and verify ownership"]
     CleanupOnly --> CleanupEnd(["Delete or hide temporary projects and re-verify state"])
 
-    EntryType -->|"Resume Existing Run"| Resume["Reconcile Tasks, Workers, and receipts via run_id"]
+    EntryType -->|"Resume Existing Run"| Resume["Reconcile Tasks, Workers, receipts, and optional convergence override via run_id"]
     Resume --> ResumeGate{"Incomplete Gate"}
-    ResumeGate -->|"Plan Gate Open"| PlanGroup1
-    ResumeGate -->|"Code Gate Open"| CodeGroup1
+    ResumeGate -->|"Plan Gate Open"| PlanReviewEntry
+    ResumeGate -->|"Code Gate Open"| CodeReviewEntry
     ResumeGate -->|"Delivery Only"| Collect8
 
     EntryType -->|"New Development Request"| RiskAssess["Risk Classification · check_review_risk.py & 6 business risk facts"]
@@ -49,61 +49,78 @@ flowchart TD
     LocalRev --> MainVerifyLocal["Main verifies findings, fixes issues, and validates from entry points"]
     MainVerifyLocal --> LocalDone(["Commit, push, and deliver per authorization"])
 
-    RouteChoice -->|"Formal Red-Blue"| RunCreate["Main · Sol medium · Create Run and record routes, baseline, and notification authorization"]
+    RouteChoice -->|"Formal Red-Blue"| ScopeSplit{"Oversized or 3+ Subsystems?"}
+    ScopeSplit -->|"Split Proposed & Accepted"| SplitRuns["Decompose into bounded independent Runs/PRs"]
+    SplitRuns --> RunCreate
+    ScopeSplit -->|"Bounded or Monolithic Confirmed"| RunCreate["Main · Sol medium · Create Run and record routes, baseline, and notification authorization"]
     RunCreate --> PlanGate
 
     subgraph PlanGate["Plan Stage (Plan Gate)"]
         PlanAuthor["Plan Author · Codex review model max writes plan"] --> FreezePlan["Main freezes plan candidate_id & isolated read-only snapshots"]
-        FreezePlan --> PlanGroup1["Group 1 Parallel Blind Review · Gemini Red & Gemini Blue (agy)"]
-        PlanGroup1 --> PlanG1Check{"Both bound to same ID and PASS?"}
+        FreezePlan --> PlanReviewEntry{"Round 1 Full or Rejecting-Group-First Delta?"}
+        PlanReviewEntry -->|"Round 1 or Group 1 Rejected"| PlanGroup1["Group 1 Parallel Blind Review · Gemini Red & Blue (agy)"]
+        PlanReviewEntry -->|"Round 2+ Group 2 Rejected"| PlanGroup2["Group 2 Parallel Blind Review · Astra Red & Blue (Codex max)"]
+        PlanGroup1 --> PlanG1Check{"Group 1 P0/P1 Gate · check_convergence.py"}
         PlanG1Check -->|"AGY quota"| PlanG1Recover["Switch AGY account & retry single task, or hold BLOCKED"]
-        PlanG1Check -->|"Missing evidence"| PlanEvidence["Dispatch targeted verification · hold this gate"]
-        PlanG1Check -->|"Complex conflict"| PlanAdjudication["Dispatch a separate max adjudicator · hold this gate"]
-        PlanG1Check -->|"Other blocker"| PlanG2Blocked
+        PlanG1Check -->|"Missing evidence"| PlanEvidence["Dispatch targeted verification · hold gate"]
+        PlanG1Check -->|"Conflict or P1 dispute"| PlanAdjudication["Dispatch max adjudicator · hold gate"]
+        PlanG1Check -->|"Other blocker"| PlanBlocked(["Preserve state & verified receipts · BLOCKED"])
         PlanG1Recover --> PlanG1Wait(["Blocked Pending Recovery"])
-        PlanG1Check -->|"Verified CHANGES_REQUIRED"| PlanRework["Plan Author reworks & freezes new candidate_id"]
-        PlanRework --> FreezePlan
-        PlanG1Check -->|"Yes · Dual PASS"| PlanGroup2["Group 2 Parallel Blind Review · Astra Red & Astra Blue (Codex max)"]
-        PlanGroup2 --> PlanG2Check{"Both PASS with no open findings?"}
+        PlanG1Check -->|"Confirmed P0/P1"| PlanBreaker{"Circuit Breaker Tripped?"}
+        PlanG1Check -->|"0 P0/P1 · Log P2/P3"| PlanG1Done{"Group 2 Also Satisfied?"}
+        PlanG1Done -->|"No · Proceed to Group 2"| PlanGroup2
+        PlanG1Done -->|"Yes · Confirmation Complete"| PlanApproved["Lock approved Plan ID & freeze scope"]
+        PlanGroup2 --> PlanG2Check{"Group 2 P0/P1 Gate · check_convergence.py"}
         PlanG2Check -->|"Missing evidence"| PlanEvidence
-        PlanG2Check -->|"Complex conflict"| PlanAdjudication
-        PlanG2Check -->|"Other blocker"| PlanG2Blocked(["Preserve state & verified receipts · BLOCKED"])
-        PlanG2Check -->|"Verified CHANGES_REQUIRED"| PlanRework
-        PlanG2Check -->|"Yes · All 4 Plan PASS"| PlanApproved["Lock approved Plan ID"]
+        PlanG2Check -->|"Conflict or P1 dispute"| PlanAdjudication
+        PlanG2Check -->|"Other blocker"| PlanBlocked
+        PlanG2Check -->|"Confirmed P0/P1"| PlanBreaker
+        PlanBreaker -->|"Tripped (3 rounds / same-root 2 / non-mono / 2 infra)"| PlanDecision(["Pause at Convergence Decision Gate · 4 User Options"])
+        PlanBreaker -->|"Within Budget"| PlanRework["Plan Author applies minimal scoped fix & freezes Delta Package"]
+        PlanRework --> FreezePlan
+        PlanG2Check -->|"0 P0/P1 · Log P2/P3"| PlanG2Done{"Group 1 Bound to Final ID?"}
+        PlanG2Done -->|"Yes · Round 1 Complete"| PlanApproved
+        PlanG2Done -->|"No · Round 2+ Final Confirm"| PlanGroup1
     end
 
     PlanApproved --> CodeGate
 
     subgraph CodeGate["Code Stage (Code Gate)"]
-        CodeImpl["Implementer · Codex impl model max builds, tests & groups module commits in child worktree"] --> CodeRisk["Code Patch Risk Re-check · check_review_risk.py --stage code"]
-        CodeRisk --> FreezeCode["Main freezes code candidate_id, patch & sanitized test evidence"]
-        FreezeCode --> CodeGroup1["Group 1 Parallel Blind Review · Gemini Red & Gemini Blue (agy)"]
-        CodeGroup1 --> CodeG1Check{"Both bound to same ID and PASS?"}
+        CodeImpl["Implementer · Codex impl model max builds, tests & groups module commits"] --> CodePreflight["Risk Re-check & Host/Payload Preflight · check_convergence.py preflight"]
+        CodePreflight --> FreezeCode["Main freezes Code ID, Delta or Full Package, snapshot manifest if > 64 KB"]
+        FreezeCode --> CodeReviewEntry{"Round 1 Full or Rejecting-Group-First Delta?"}
+        CodeReviewEntry -->|"Round 1 or Group 1 Rejected"| CodeGroup1["Group 1 Parallel Blind Review · Gemini Red & Blue (agy)"]
+        CodeReviewEntry -->|"Round 2+ Group 2 Rejected"| CodeGroup2["Group 2 Parallel Blind Review · Astra Red & Blue (Codex max)"]
+        CodeGroup1 --> CodeG1Check{"Group 1 P0/P1 Gate · check_convergence.py"}
         CodeG1Check -->|"AGY quota"| CodeG1Recover["Switch AGY account & retry single task, or hold BLOCKED"]
-        CodeG1Check -->|"Missing evidence"| CodeEvidence["Dispatch targeted verification · hold this gate"]
-        CodeG1Check -->|"Complex conflict"| CodeAdjudication["Dispatch a separate max adjudicator · hold this gate"]
-        CodeG1Check -->|"Other blocker"| CodeG2Blocked
+        CodeG1Check -->|"Missing evidence"| CodeEvidence["Dispatch targeted verification · hold gate"]
+        CodeG1Check -->|"Conflict or P1 dispute"| CodeAdjudication["Dispatch max adjudicator · hold gate"]
+        CodeG1Check -->|"Other blocker"| CodeBlocked(["Preserve state & verified receipts · BLOCKED"])
         CodeG1Recover --> CodeG1Wait(["Blocked Pending Recovery"])
-        CodeG1Check -->|"Verified CHANGES_REQUIRED"| ScopeChanged1{"Plan or acceptance changed?"}
-        ScopeChanged1 -->|"Yes"| PlanRework
-        ScopeChanged1 -->|"No"| CodeRework["Implementer reworks & re-runs required tests"]
-        CodeRework --> CodeRisk
-        CodeG1Check -->|"Yes · Dual PASS"| CodeGroup2["Group 2 Parallel Blind Review · Astra Red & Astra Blue (Codex max)"]
-        CodeGroup2 --> CodeG2Check{"Both PASS with no open findings?"}
+        CodeG1Check -->|"Confirmed P0/P1"| CodeBreaker{"Circuit Breaker Tripped?"}
+        CodeG1Check -->|"0 P0/P1 · Log P2/P3"| CodeG1Done{"Group 2 Also Satisfied?"}
+        CodeG1Done -->|"No · Proceed to Group 2"| CodeGroup2
+        CodeG1Done -->|"Yes · Confirmation Complete"| CodeApproved["Code Sign-off Complete"]
+        CodeGroup2 --> CodeG2Check{"Group 2 P0/P1 Gate · check_convergence.py"}
         CodeG2Check -->|"Missing evidence"| CodeEvidence
-        CodeG2Check -->|"Complex conflict"| CodeAdjudication
-        CodeG2Check -->|"Other blocker"| CodeG2Blocked(["Preserve state & verified receipts · BLOCKED"])
-        CodeG2Check -->|"Verified CHANGES_REQUIRED"| ScopeChanged2{"Plan or acceptance changed?"}
-        ScopeChanged2 -->|"Yes"| PlanRework
-        ScopeChanged2 -->|"No"| CodeRework
-        CodeG2Check -->|"Yes · All 4 Code PASS"| CodeApproved["Code Sign-off Complete"]
+        CodeG2Check -->|"Conflict or P1 dispute"| CodeAdjudication
+        CodeG2Check -->|"Other blocker"| CodeBlocked
+        CodeG2Check -->|"Confirmed P0/P1"| CodeBreaker
+        CodeBreaker -->|"Tripped (3 rounds / same-root 2 / non-mono / 2 infra)"| CodeDecision(["Pause at Convergence Decision Gate · 4 User Options"])
+        CodeBreaker -->|"Within Budget"| ScopeFrozen{"P0/P1 Plan Infeasible or User Reset?"}
+        ScopeFrozen -->|"Yes"| PlanRework
+        ScopeFrozen -->|"No · Scope Frozen"| CodeRework["Implementer applies minimal targeted fix & re-runs affected tests"]
+        CodeRework --> CodePreflight
+        CodeG2Check -->|"0 P0/P1 · Log P2/P3"| CodeG2Done{"Group 1 Bound to Final ID?"}
+        CodeG2Done -->|"Yes · Round 1 Complete"| CodeApproved
+        CodeG2Done -->|"No · Round 2+ Final Confirm"| CodeGroup1
     end
 
     CodeApproved --> Delivery
 
     subgraph Delivery["Delivery & Closure"]
-        Collect8["Verify all 8 matching Plan + Code PASS receipts & final test evidence"] --> Publish["Inspect per-module commits & integrate/push to business branch via publish_round.py"]
-        Publish --> StopCmds["Stop stage background commands & worker-release"]
+        Collect8["Verify 4 Plan + 4 Code matching sign-offs, final tests & Deferred Follow-ups"] --> Publish["Inspect per-module commits & integrate/push via publish_round.py"]
+        Publish --> StopCmds["Stop background commands, worker-release & prune intermediate snapshots"]
         StopCmds --> Notify["Deduplicate by run_id & send authorized notification (or Main preview only)"]
         Notify --> CleanTemp["Clean up unused temporary Orca projects"]
     end
@@ -118,7 +135,7 @@ sequenceDiagram
     autonumber
     actor User as User
     participant Main as Orca Main (Sol medium)
-    participant Author as Plan Author / Implementer (Codex)
+    participant Author as Plan Author / Implementer (Codex max)
     participant GRed as Gemini Red (agy)
     participant GBlue as Gemini Blue (agy)
     participant ARed as Astra Red (Codex max)
@@ -127,79 +144,83 @@ sequenceDiagram
     participant Repo as Target Repo / Remote / Notifier
 
     User->>Main: Submit request, acceptance criteria & constraints ($orca-redblue)
-    Main->>Main: Run risk check (check_review_risk.py) & orca run-create
+    Main->>Main: Risk check, scope split check & host preflight (check_review_risk.py & check_convergence.py)
+    Main->>Main: Create bounded Run(s) via orca orchestration run-create
 
     rect rgba(59, 130, 246, 0.08)
-        Note over Main,ABlue: Plan Stage (Plan Gate)
+        Note over Main,ABlue: Plan Stage (Round 1 Full · Round 2+ Delta & Rejecting-Group-First)
         Main->>Author: Dispatch Plan task (review model max)
         Author-->>Main: Return complete plan draft
         Main->>Main: Freeze plan candidate_id & isolated read-only snapshots
 
         par Group 1 Parallel Blind Review (Plan)
-            Main->>GRed: Read-only snapshot + Gemini Red instructions
-            Main->>GBlue: Read-only snapshot + Gemini Blue instructions
+            Main->>GRed: Snapshot + Gemini Red spec (P0-P3 grading)
+            Main->>GBlue: Snapshot + Gemini Blue spec (P0-P3 grading)
         end
-        GRed-->>Main: Plan receipt (counterexamples / failure paths / verdict)
-        GBlue-->>Main: Plan receipt (itemized acceptance check / verdict)
+        GRed-->>Main: Plan receipt (gemini-red · blocking vs advisory)
+        GBlue-->>Main: Plan receipt (gemini-blue · blocking vs advisory)
 
         alt AGY quota exhausted
-            Main->>Main: Apply AGY recovery to the affected task
-        else Confirmed acceptance failure
-            Main->>Author: Rework plan and restart review on a new candidate_id
-        else Missing evidence or another blocker
-            Main->>Main: Hold gate and dispatch targeted verification if needed
-        else Unresolved complex evidence conflict
-            Main->>Judge: Dispatch a separate read-only task for the current Plan ID
-            Judge-->>Main: Return a scoped ruling with original evidence
-        else Both Gemini receipts PASS on same ID and blockers resolved
+            Main->>Main: Apply AGY recovery to affected task
+        else Unresolved conflict or P1 severity dispute
+            Main->>Judge: Dispatch read-only adjudication on current Plan ID
+            Judge-->>Main: Ruling (confirmed_blocking / downgraded_non_blocking / ruled_out / pending)
+        else Confirmed P0/P1 within budget
+            Main->>Author: Minimal scoped rework & freeze Delta Package
+        else Circuit breaker tripped
+            Main-->>User: Pause at Convergence Decision Gate (4 options)
+        else Group 1 satisfies P0/P1 gate
             par Group 2 Parallel Blind Review (Plan)
-                Main->>ARed: Same read-only snapshot + Astra Red instructions
-                Main->>ABlue: Same read-only snapshot + Astra Blue instructions
+                Main->>ARed: Same snapshot + Astra Red spec
+                Main->>ABlue: Same snapshot + Astra Blue spec
             end
-            ARed-->>Main: Independent Plan review receipt
-            ABlue-->>Main: Independent Plan review receipt
-            Note over Main: Apply the same evidence and rework paths to Astra findings. Lock Plan ID after four matching PASS receipts and resolution of blockers.
+            ARed-->>Main: Plan receipt (astra-red)
+            ABlue-->>Main: Plan receipt (astra-blue)
+            Note over Main: If Group 2 rejects on P0/P1, Round 2+ re-verifies Group 2 first on delta, then runs 1 final Group 1 cumulative-delta confirm pass. Lock Plan ID & freeze scope.
         end
     end
 
     rect rgba(16, 185, 129, 0.08)
-        Note over Main,Repo: Code Stage & Delivery (Code Gate & Closure)
+        Note over Main,Repo: Code Stage & Delivery (P0/P1 Gate · Snapshot > 64 KB · Disk Hygiene)
         Main->>Author: Dispatch Implementation task (impl model max · child worktree)
         Author-->>Main: Return module-grouped commits & test evidence
-        Main->>Main: Re-check code risk (--stage code), verify entry points & freeze code candidate_id
+        Main->>Main: Code risk check, disk/payload preflight & freeze Code ID (manifest if > 64 KB)
 
-        par Group 1 Parallel Blind Review (Code)
-            Main->>GRed: Frozen patch + sanitized tests + Gemini Red instructions
-            Main->>GBlue: Frozen patch + sanitized tests + Gemini Blue instructions
-        end
-        GRed-->>Main: Code receipt (counterexamples / regressions / verdict)
-        GBlue-->>Main: Code receipt (entry points / evidence check / verdict)
-
-        alt AGY quota exhausted
-            Main->>Main: Apply AGY recovery to the affected task
-        else Confirmed acceptance failure
-            Main->>Author: Rework code, or return to Plan Gate if scope changed
-        else Missing evidence or another blocker
-            Main->>Main: Hold gate and dispatch targeted verification if needed
-        else Unresolved complex evidence conflict
-            Main->>Judge: Dispatch a separate read-only task for the current Code ID
-            Judge-->>Main: Return a scoped ruling with original evidence
-        else Both Gemini receipts PASS on same ID and blockers resolved
-            par Group 2 Parallel Blind Review (Code)
-                Main->>ARed: Same frozen code package + Astra Red instructions
-                Main->>ABlue: Same frozen code package + Astra Blue instructions
+        alt Round 1 or Group 1 Rejected
+            par Group 1 Parallel Blind Review (Code)
+                Main->>GRed: Frozen package / manifest + Gemini Red spec
+                Main->>GBlue: Frozen package / manifest + Gemini Blue spec
             end
-            ARed-->>Main: Independent Code review receipt
-            ABlue-->>Main: Independent Code review receipt
-            Note over Main: Apply the same evidence and rework paths to Astra findings.
+            GRed-->>Main: Code receipt (gemini-red)
+            GBlue-->>Main: Code receipt (gemini-blue)
+            Note over Main: Once Group 1 passes P0/P1 gate, dispatch Group 2.
+        else Round 2+ after Group 2 Rejection
+            par Rejecting-Group-First Delta Review (Group 2)
+                Main->>ARed: Delta Package + Astra Red spec
+                Main->>ABlue: Delta Package + Astra Blue spec
+            end
+            ARed-->>Main: Delta Code receipt (astra-red)
+            ABlue-->>Main: Delta Code receipt (astra-blue)
+            opt Group 2 satisfies P0/P1 gate
+                par Final Group 1 Cumulative-Delta Confirmation
+                    Main->>GRed: Cumulative delta + Gemini Red spec
+                    Main->>GBlue: Cumulative delta + Gemini Blue spec
+                end
+                GRed-->>Main: Final confirmation receipt (gemini-red)
+                GBlue-->>Main: Final confirmation receipt (gemini-blue)
+            end
         end
 
-        opt Both stages passed and required tests match the final candidate
-            Main->>Main: Reconcile all 8 matching Plan + Code PASS receipts & final test runs
-            Main->>Repo: Verify module commits & integrate/push via publish_round.py
-            Main->>Main: Terminate stage background commands, worker-release & cleanup temp projects
-            Main->>Repo: Deduplicate by run_id & send authorized completion notice (or Main preview)
-            Main-->>User: Deliver final candidate, commit SHAs, test results & notice status
+        alt Confirmed P0/P1 and within round budget (scope frozen)
+            Main->>Author: Minimal targeted code rework (return to Plan only if P0/P1 plan infeasible)
+        else Circuit breaker tripped (3 rounds / same-root 2 / non-monotonic / 2 infra)
+            Main-->>User: Pause at Convergence Decision Gate (closure / waiver / split / abort)
+        else All 4 roles satisfy P0/P1 gate on final Code ID
+            Main->>Main: Reconcile 4 Plan + 4 Code sign-offs, final tests & Deferred Follow-ups
+            Main->>Repo: Inspect module commits & integrate/push via publish_round.py
+            Main->>Main: Stop background commands, worker-release & prune superseded snapshots
+            Main->>Repo: Deduplicate by run_id & send authorized completion notice (or preview)
+            Main-->>User: Deliver final candidate, commit SHAs, test results & Deferred Follow-ups
         end
     end
 ```
@@ -226,7 +247,7 @@ sequenceDiagram
 | Formal Red-Blue · Group 1 (Gemini Red / Blue) | Google official `agy` → actual available **Gemini** under an authorized account (two parallel blind reviewers) | Both must return `PASS` bound to the same `candidate_id` before Group 2 starts. On quota exhaustion, switch AGY accounts per policy; never silently swap to a non-Gemini family. |
 | Formal Red-Blue · Group 2 (Astra Red / Blue) | Native Codex · deployment-specified **Astra** model · `max` | Starts only after Group 1 dual `PASS`; reads only the frozen original package, never Group 1 reports. |
 | Formal Red-Blue · Implementer & Code Rework | Native Codex · `<implementation model>` · `max` | Consumes only an approved Plan ID; the implementer must never sign off its own code. |
-| Simple Execution (Mechanical Subtasks) | 1. **Deterministic local scripts first** (`check_review_risk.py`, `check_acceptance.py`, `agy_quota.py`, `publish_round.py`, `cleanup_projects.py`)<br>2. **Scoped text understanding** → deployment-available `Sol low` (`Sol medium` for routine summaries only when tool triage already exists)<br>3. **Authorized API calls** → deployment-chosen OpenAI API provider & actual model selector | Prefer zero-LLM scripts whenever possible; on OpenAI API failure, fall back to Native Codex per the failover order below. |
+| Simple Execution (Mechanical Subtasks) | 1. **Deterministic local scripts first** (`check_review_risk.py`, `check_convergence.py`, `check_acceptance.py`, `agy_quota.py`, `publish_round.py`, `cleanup_projects.py`)<br>2. **Scoped text understanding** → deployment-available `Sol low` (`Sol medium` for routine summaries only when tool triage already exists)<br>3. **Authorized API calls** → deployment-chosen OpenAI API provider & actual model selector | Prefer zero-LLM scripts whenever possible; on OpenAI API failure, fall back to Native Codex per the failover order below. |
 
 ### AGY Account Selection & OpenAI API Failover Priority
 
@@ -269,6 +290,7 @@ Verify each role's provider, model, and effort tier against your deployment and 
 ## References
 
 - Route selection and local risk checks: [Risk Routing](.agents/skills/orca-redblue/references/risk-routing.md)
+- Severity gating, delta re-review, defect-class invariant testing, rejecting-group-first loop, and circuit breakers: [Convergence Control](.agents/skills/orca-redblue/references/convergence.md)
 - Quota checks and task restarts for formal Gemini review: [AGY Accounts & Task Restart](.agents/skills/orca-redblue/references/agy-accounts.md)
 - Finding verification, rework dispatch, and round-by-round archival: [Iteration History](.agents/skills/orca-redblue/references/iteration-history.md)
 - Same-candidate comparison of review configurations: [Route Evaluation](.agents/skills/orca-redblue/references/route-evaluation.md)

@@ -13,9 +13,9 @@ Main determines the acceptance scope from the original requirements and reposito
 
 - When the goal is clear, reversible, and verifiable from normal entry points, default to **Direct Implementation**. The current agent modifies, verifies, and delivers directly. When effort tiers are selectable, use Sol `medium` for localized styling, copy, or single-point fixes, Sol `high` for standard planning and implementation, and Sol `xhigh` for identified complex implementation.
 - When a specific risk warrants independent judgment before or during implementation, use **Local Review**, delegating only that question to [one reviewer](#local-review). Other independently verifiable work may continue.
-- When the user explicitly requests Formal Red-Blue, the repository mandates it, or picking the wrong critical design would cause hard-to-recover consequences and truly requires independent plan review before implementation, follow the [Formal Red-Blue Flow](references/formal-review.md).
+- When the user explicitly requests Formal Red-Blue, the repository mandates it, or picking the wrong critical design would cause hard-to-recover consequences and truly requires independent plan review before implementation, follow the [Formal Red-Blue Flow](references/formal-review.md) and [Convergence Control](references/convergence.md). Run the intake decomposition check (`>= 3` independent high-risk subsystems, `> 120 KB` patch, `> 15` files, or `> 1,500` changed lines) before creating monolithic Runs; enforce `P0`/`P1` severity gating (`P2`/`P3` deferred), Round 2+ delta re-review, rejecting-group-first convergence, and hard round-budget circuit breakers.
 
-Both Direct Implementation and Local Review stay within the current task. Only new requests entering Formal Red-Blue create a Run. For new formal Runs, Sol `medium` is the default Main for intake, dispatch, receipt handling, and gate progression. Use scripts for mechanical checks and dispatch complex evidence decisions to a [separate `max` session](references/formal-review.md#complex-adjudication) under the same Run. Every path follows the target repository's Git, credential, acceptance, and mandated sign-off rules. Commits, pushes, and external notifications proceed according to the current authorization.
+Both Direct Implementation and Local Review stay within the current task. Only new requests entering Formal Red-Blue create a Run. For new formal Runs, Sol `medium` is the default Main for intake, dispatch, receipt handling, and gate progression. Use scripts (`check_review_risk.py`, `check_convergence.py`) for mechanical checks and dispatch complex evidence or severity disputes to a [separate `max` session](references/formal-review.md#complex-adjudication) under the same Run. Every path follows the target repository's Git, credential, acceptance, and mandated sign-off rules. Commits, pushes, and external notifications proceed according to the current authorization.
 
 ## Local Review
 
@@ -27,7 +27,7 @@ When AGY Orchestrator is unavailable, an ordinary Local Review may go to a new i
 
 ## Preflight, Trial Run, and Resume
 
-For first-time deployment preflight, full-flow validation in a temporary repository, and resuming an existing formal Run, start directly at [the corresponding entry](references/formal-review.md#intake-and-preflight). Resuming uses the original `run_id` and completed sign-off records.
+For first-time deployment preflight, full-flow validation in a temporary repository, and resuming an existing formal Run, start directly at [the corresponding entry](references/formal-review.md#intake-and-preflight). Resuming uses the original `run_id` and completed sign-off records, and may adopt [Convergence Control](references/convergence.md#authorized-convergence-override-on-resume) from the next incomplete gate forward when explicitly authorized by the user.
 
 Read [Same-Candidate Route Blind Evaluation](references/route-evaluation.md) only when the task requires measuring tier downgrades or seat reductions. Evaluation receipts are used solely to evaluate routes.
 

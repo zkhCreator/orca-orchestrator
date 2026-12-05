@@ -43,6 +43,7 @@ test -f "$redblue_source/SKILL.md" &&
 ```sh
 test -f .agents/skills/orca-redblue/SKILL.md
 python3 -B .agents/skills/orca-redblue/scripts/check_review_risk.py --help
+python3 -B .agents/skills/orca-redblue/scripts/check_convergence.py --help
 orca status --environment local --json
 orca skills get orchestration
 orca orchestration worker-start --help
