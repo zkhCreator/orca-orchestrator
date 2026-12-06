@@ -185,3 +185,18 @@ Shared Contract Types (Window / Read / Proof / Coverage / Page / MetricInput / D
    - 严格从干净基线启动，屏蔽一切历史产物目录与后期提交历史；高方差节点做 `>= 2–3` 次独立重放；
    - **缺陷召回率（盲评）**：构造跨版本联合缺陷清单（交叉运行各方测试套件与组合矩阵至对方产出代码，参照 `route-evaluation.md` 盲审），避免“轮数少但漏 Bug”；
    - **真实净成本**：分角色（Main + Planner + Reviewers + Implementer + Adjudicator）统计全链路 Token（区分缓存/非缓存）与纯模型+编译活跃耗时，**剥离**配额切换、ACP 超时重试与人工决策等待时长。
+
+---
+
+## 5. 第四部分：v2.1 增量演进——决策契约与语义验证（G0–G4 与 AC-01..AC-14）
+
+针对自然语言 `Orthogonal Invariant Spec` 仍缺少机检覆盖/冲突验证、业务授权与测试通过未分离、以及未决语义问题缺乏独立门禁的问题，在保留原有 v2-full 编排主干与全部向后兼容契约的前提下，新增轻量、确定性的决策契约闭环（[decision-contract.md](../../../.agents/skills/orca-redblue/references/decision-contract.md)）：
+
+1. **确定性决策契约检查器（`check_decision_contract.py`）**：
+   - `check` 子命令：实现 **G0（证据溯源）**、**G1（语义授权：`evidence.type` / `decision.status` / `verification.status` / `risk` 分离，禁止 `PASS` 洗白未授权假设，支持经 `authorization_ref` 授权的低风险 `DELEGATED`，明确区分 `DEFINED null` 与 `UNKNOWN`）**、**G2（合法域全量枚举、缺失组合定位、规则优先级/可机检 `merge_effects` 冲突、死规则、不变量与跨年/对称蜕变关系检查；超限或超时返回 `UNKNOWN` 而非伪 `PASS`）** 与 **G4（冻结前置门禁与验证计划映射）**，并对规则 `verification.status=FAIL/UNKNOWN` 实施阻断。
+   - `diff` 子命令：检测 `frozen=true` 契约未升版本篡改（`frozen_version_violation`），覆盖轴/域/冲突/验证计划/规则重叠/不变量变更并给出 `full` / `targeted` 复验范围与失效 `test_refs`。
+   - `render-md` 子命令：从单一规范 JSON 确定性渲染人读 Markdown 视图（保留精确 `Decimal` 数值与效应/冲突/验证计划表）。
+2. **门禁与返修分流硬化（`check_convergence.py` + `check_acceptance.py`）**：
+   - `evaluate --decision-contract` 支持实时 G0–G4 与规则级 `rule_verification_evidence` 校验（传入候选验证证据时必须配合 `--decision-contract` 实时契约校验目标清单、覆盖风险必验项与 `verification_plan` 显式计划项、拒绝 `NOT_RUN` 与未声明规则路由、并在 `hold_verification_failure` 中保留未完成范围 `incomplete_verification_rule_ids`、发现重复 `rule_id` 报 Schema 错误）、`hold_clarification`（定向反例 Grill-me）、`hold_verification_failure`（规则验证失败回退实现）、无论 `optional`/`enforced` 模式只要激活契约即统一执行版本/哈希/阶段/冻结状态绑定（并对 `stage` 去空白归一化、`contract_sha256` / `contract_version` / `decision_contract_frozen` / `decision_contract_g4_status` / `decision_contract_verified_stage` / `decision_contract_verified_sha256` / `test_contract_bound_decision_sha256`）、预算耗尽或未检项守卫（`hold_incomplete_review`），以及基于 `category` 与 `rule_ids` 的 `rework_target` / `requires_plan_return` 分流；`check_acceptance.py --contract` 复用规范 G0/G1 溯源与授权校验（含 `conflict.rule_ids` 与 `decision.conflict_refs` 双向冲突链接），拒绝 `ASSUMPTION`/未授权委派/冲突关联规则与不变量（同时显式界定：AC-13 依赖隔离的 `Spec-to-Test Author` + SHA-256 契约锁 + `check_acceptance.py --contract` 协同保障；若调用方在期望与观测 JSON 中同时填入相同错误值，静态检查器本身无法证明预言机独立性）。
+3. **验收基准（AC-01 至 AC-14）与文档案例合成回放验证**：
+   - `test_check_decision_contract.py` 与 `test_check_convergence.py` 覆盖 AC-01..AC-12、AC-14 与上述边界界定后的 AC-13 机制（契约锁防篡改 + `check_acceptance.py --contract` 溯源授权拦截），并基于本文件记录的 JoyDay A1（`A1-001`/`A1-002`/`A1-003` 留存 2025 Health 记录返回 `.unprovenCoverage` 的 `I4` 不变量与 2025–2026 对称性）与 `review-evidence.md`（Roster Editor 双完成顺序）构建**明确标注的合成回放用例**，验证在 Plan 阶段即可确定性拦截上述缺失组合、`I4` 违反与跨年不对称问题。

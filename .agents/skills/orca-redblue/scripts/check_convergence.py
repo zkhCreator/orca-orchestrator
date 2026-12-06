@@ -8,6 +8,7 @@ Boundaries: Read-only and local-only. Does not dispatch Orca workers, modify Git
 or infer reviewer identity outside the supplied receipt records.
 """
 import argparse
+from decimal import InvalidOperation
 import hashlib
 import json
 import os
@@ -20,6 +21,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 from check_acceptance import read_json
+from check_decision_contract import dumps_json, evaluate_contract
 
 
 CANONICAL_ROLES = ("gemini-red", "gemini-blue", "astra-red", "astra-blue")
@@ -60,13 +62,60 @@ STATE_OPTIONAL = frozenset({
     "matrix_case_count",
     "sibling_audit_sha256",
     "audited_sibling_branches",
+    "decision_contract_mode",
+    "decision_contract_sha256",
+    "decision_contract_verified_sha256",
+    "decision_contract_version",
+    "decision_contract_check_status",
+    "decision_contract_frozen",
+    "decision_contract_verified_stage",
+    "decision_contract_g4_status",
+    "open_semantic_questions",
+    "test_contract_bound_decision_sha256",
+    "rule_verification_evidence",
 })
 TEST_CONTRACT_LOCK_MODES = frozenset({"enforced", "legacy_v2_lite"})
 DISPUTE_STATUSES = frozenset({"open", "resolved_update_test", "resolved_fix_code"})
+DECISION_CONTRACT_MODES = frozenset({"enforced", "optional"})
+DECISION_CONTRACT_CHECK_STATUSES = frozenset({
+    "pass",
+    "fail_grounding",
+    "fail_semantic",
+    "fail_structural",
+    "fail_freeze",
+    "fail_verification",
+    "unknown",
+})
+DECISION_CONTRACT_G4_STATUSES = frozenset({"PASS", "UNFROZEN", "FAIL"})
+RULE_VERIF_STATUSES = frozenset({"PASS", "FAIL", "UNKNOWN", "NOT_RUN"})
+QUESTION_REQUIRED = frozenset({"id", "rule_ids", "question", "risk", "blocking"})
+QUESTION_RISKS = frozenset({"HIGH", "MEDIUM", "LOW"})
 SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 RECEIPT_REQUIRED = frozenset({"role", "candidate_id", "verdict"})
-RECEIPT_ALLOWED = RECEIPT_REQUIRED | {"findings"}
-FINDING_ALLOWED = frozenset({"id", "severity", "adjudication", "outside_delta", "summary"})
+RECEIPT_ALLOWED = RECEIPT_REQUIRED | {
+    "findings",
+    "contract_version",
+    "contract_sha256",
+    "review_budget_exhausted",
+    "unchecked_required_items",
+}
+FINDING_ALLOWED = frozenset({
+    "id",
+    "severity",
+    "adjudication",
+    "outside_delta",
+    "summary",
+    "category",
+    "rule_ids",
+})
+FINDING_CATEGORIES = frozenset({
+    "missing_axis",
+    "semantic_ambiguity",
+    "contract_defect",
+    "structural_error",
+    "implementation_defect",
+    "test_defect",
+})
 DECISION_OPTIONS = (
     "grant_closure_round",
     "accept_with_waivers",
@@ -148,6 +197,15 @@ def validate_finding(raw_finding, role, verdict):
             raise ValueError("finding.summary must be a string")
         normalized["summary"] = raw_finding["summary"]
 
+    if "category" in raw_finding and raw_finding["category"] is not None:
+        cat_text = require_nonempty_str(raw_finding["category"], "finding.category").lower()
+        if cat_text not in FINDING_CATEGORIES:
+            raise ValueError(f"Unsupported finding category: {raw_finding['category']!r}")
+        normalized["category"] = cat_text
+
+    if "rule_ids" in raw_finding and raw_finding["rule_ids"] is not None:
+        normalized["rule_ids"] = require_nonempty_str_list(raw_finding["rule_ids"], "finding.rule_ids")
+
     if adjudication == "ruled_out":
         bucket = "ruled_out"
     elif adjudication == "downgraded_non_blocking":
@@ -166,17 +224,47 @@ def validate_finding(raw_finding, role, verdict):
     return bucket, normalized
 
 
-def classify_receipt(raw_receipt, expected_candidate_id):
+def classify_receipt(
+    raw_receipt,
+    expected_candidate_id,
+    *,
+    expected_contract_sha256=None,
+    expected_contract_version=None,
+    require_contract_binding=False,
+    include_stale_reason=False,
+):
     if not isinstance(raw_receipt, dict):
         raise ValueError("Each receipt must be a JSON object")
     if not RECEIPT_REQUIRED.issubset(raw_receipt) or (raw_receipt.keys() - RECEIPT_ALLOWED):
-        raise ValueError("Receipt must include role, candidate_id, verdict and optional findings only")
+        raise ValueError("Receipt includes missing required fields or unsupported fields")
 
     role = normalize_role(raw_receipt["role"])
     candidate_id = require_nonempty_str(raw_receipt["candidate_id"], "receipt.candidate_id")
     verdict = require_nonempty_str(raw_receipt["verdict"], "receipt.verdict").upper()
     if verdict not in VERDICTS:
         raise ValueError(f"Unsupported verdict: {raw_receipt['verdict']!r}")
+
+    contract_version = raw_receipt.get("contract_version")
+    if contract_version is not None:
+        contract_version = require_nonempty_str(contract_version, "receipt.contract_version")
+
+    contract_sha256 = raw_receipt.get("contract_sha256")
+    if contract_sha256 is not None:
+        contract_sha256 = require_sha256_hex(contract_sha256, "receipt.contract_sha256")
+
+    if "review_budget_exhausted" in raw_receipt:
+        review_budget_exhausted = require_bool(
+            raw_receipt["review_budget_exhausted"], "receipt.review_budget_exhausted"
+        )
+    else:
+        review_budget_exhausted = False
+
+    if "unchecked_required_items" in raw_receipt and raw_receipt["unchecked_required_items"] is not None:
+        unchecked_required_items = require_nonempty_str_list(
+            raw_receipt["unchecked_required_items"], "receipt.unchecked_required_items"
+        )
+    else:
+        unchecked_required_items = []
 
     raw_findings = raw_receipt.get("findings", [])
     if not isinstance(raw_findings, list):
@@ -187,13 +275,37 @@ def classify_receipt(raw_receipt, expected_candidate_id):
         bucket, item = validate_finding(raw_finding, role, verdict)
         buckets[bucket].append(item)
 
+    stale_reason = None
     if candidate_id != expected_candidate_id:
-        return False, {
+        stale_reason = "candidate_id_mismatch"
+    elif expected_contract_sha256 is not None:
+        if contract_sha256 is None:
+            if require_contract_binding:
+                stale_reason = "missing_contract_sha256"
+        elif contract_sha256 != expected_contract_sha256:
+            stale_reason = "contract_sha256_mismatch"
+    if stale_reason is None and expected_contract_version is not None:
+        if contract_version is None:
+            if require_contract_binding and expected_contract_sha256 is None:
+                stale_reason = "missing_contract_version"
+        elif contract_version != expected_contract_version:
+            stale_reason = "contract_version_mismatch"
+
+    if stale_reason is not None:
+        stale_entry = {
             "role": role,
             "candidate_id": candidate_id,
             "verdict": verdict,
         }
+        if include_stale_reason or stale_reason != "candidate_id_mismatch":
+            stale_entry["stale_reason"] = stale_reason
+        if contract_version is not None:
+            stale_entry["contract_version"] = contract_version
+        if contract_sha256 is not None:
+            stale_entry["contract_sha256"] = contract_sha256
+        return False, stale_entry
 
+    incomplete = review_budget_exhausted or len(unchecked_required_items) > 0
     if verdict == "BLOCKED":
         return True, {
             "role": role,
@@ -204,6 +316,11 @@ def classify_receipt(raw_receipt, expected_candidate_id):
             "pending": [],
             "ruled_out": [],
             "unstructured_rejection": False,
+            "incomplete_coverage": incomplete,
+            "review_budget_exhausted": review_budget_exhausted,
+            "unchecked_required_items": unchecked_required_items,
+            "contract_version": contract_version,
+            "contract_sha256": contract_sha256,
         }
 
     unstructured = verdict == "CHANGES_REQUIRED" and len(raw_findings) == 0
@@ -211,6 +328,8 @@ def classify_receipt(raw_receipt, expected_candidate_id):
         status = "pending_verification"
     elif buckets["blocking"] or unstructured:
         status = "changes_required"
+    elif incomplete:
+        status = "incomplete_coverage"
     elif verdict == "PASS":
         status = "satisfied"
     else:
@@ -225,10 +344,41 @@ def classify_receipt(raw_receipt, expected_candidate_id):
         "pending": buckets["pending"],
         "ruled_out": buckets["ruled_out"],
         "unstructured_rejection": unstructured,
+        "incomplete_coverage": incomplete,
+        "review_budget_exhausted": review_budget_exhausted,
+        "unchecked_required_items": unchecked_required_items,
+        "contract_version": contract_version,
+        "contract_sha256": contract_sha256,
     }
 
 
-def validate_state(raw_state):
+def validate_semantic_questions(raw_questions):
+    if raw_questions is None:
+        return None
+    if not isinstance(raw_questions, list):
+        raise ValueError("open_semantic_questions must be a list")
+    validated = []
+    for idx, q in enumerate(raw_questions):
+        if not isinstance(q, dict) or set(q.keys()) != QUESTION_REQUIRED:
+            raise ValueError(f"open_semantic_questions[{idx}] must contain exact fields {sorted(QUESTION_REQUIRED)}")
+        qid = require_nonempty_str(q["id"], f"open_semantic_questions[{idx}].id")
+        rule_ids = require_nonempty_str_list(q["rule_ids"], f"open_semantic_questions[{idx}].rule_ids")
+        question_text = require_nonempty_str(q["question"], f"open_semantic_questions[{idx}].question")
+        risk = require_nonempty_str(q["risk"], f"open_semantic_questions[{idx}].risk").upper()
+        if risk not in QUESTION_RISKS:
+            raise ValueError(f"open_semantic_questions[{idx}].risk unsupported: {q['risk']!r}")
+        blocking = require_bool(q["blocking"], f"open_semantic_questions[{idx}].blocking")
+        validated.append({
+            "id": qid,
+            "rule_ids": rule_ids,
+            "question": question_text,
+            "risk": risk,
+            "blocking": blocking,
+        })
+    return validated
+
+
+def validate_state(raw_state, *, live_contract_report=None):
     if not isinstance(raw_state, dict):
         raise ValueError("State JSON must be an object")
     if not STATE_REQUIRED.issubset(raw_state) or (raw_state.keys() - (STATE_REQUIRED | STATE_OPTIONAL)):
@@ -349,6 +499,160 @@ def validate_state(raw_state):
             audited_sibling_branches, "audited_sibling_branches"
         )
 
+    if "decision_contract_mode" in raw_state:
+        decision_contract_mode = require_nonempty_str(
+            raw_state["decision_contract_mode"], "decision_contract_mode"
+        )
+    else:
+        decision_contract_mode = "optional"
+    if decision_contract_mode not in DECISION_CONTRACT_MODES:
+        raise ValueError("decision_contract_mode must be 'enforced' or 'optional'")
+
+    decision_contract_sha256 = raw_state.get("decision_contract_sha256")
+    if decision_contract_sha256 is not None:
+        decision_contract_sha256 = require_sha256_hex(
+            decision_contract_sha256, "decision_contract_sha256"
+        )
+
+    decision_contract_verified_sha256 = raw_state.get("decision_contract_verified_sha256")
+    if decision_contract_verified_sha256 is not None:
+        decision_contract_verified_sha256 = require_sha256_hex(
+            decision_contract_verified_sha256, "decision_contract_verified_sha256"
+        )
+
+    decision_contract_version = raw_state.get("decision_contract_version")
+    if decision_contract_version is not None:
+        decision_contract_version = require_nonempty_str(
+            decision_contract_version, "decision_contract_version"
+        )
+
+    decision_contract_check_status = raw_state.get("decision_contract_check_status")
+    if decision_contract_check_status is not None:
+        decision_contract_check_status = require_nonempty_str(
+            decision_contract_check_status, "decision_contract_check_status"
+        )
+        if decision_contract_check_status not in DECISION_CONTRACT_CHECK_STATUSES:
+            raise ValueError(
+                "decision_contract_check_status must be pass, fail_grounding, fail_semantic, "
+                "fail_structural, fail_freeze, or unknown"
+            )
+
+    open_semantic_questions = validate_semantic_questions(raw_state.get("open_semantic_questions"))
+
+    decision_contract_frozen = raw_state.get("decision_contract_frozen")
+    if decision_contract_frozen is not None:
+        decision_contract_frozen = require_bool(
+            decision_contract_frozen, "decision_contract_frozen"
+        )
+
+    decision_contract_verified_stage = raw_state.get("decision_contract_verified_stage")
+    if decision_contract_verified_stage is not None:
+        decision_contract_verified_stage = require_nonempty_str(
+            decision_contract_verified_stage, "decision_contract_verified_stage"
+        )
+        if decision_contract_verified_stage not in ("plan", "code"):
+            raise ValueError("decision_contract_verified_stage must be 'plan' or 'code'")
+
+    decision_contract_g4_status = raw_state.get("decision_contract_g4_status")
+    if decision_contract_g4_status is not None:
+        decision_contract_g4_status = require_nonempty_str(
+            decision_contract_g4_status, "decision_contract_g4_status"
+        ).upper()
+        if decision_contract_g4_status not in DECISION_CONTRACT_G4_STATUSES:
+            raise ValueError("decision_contract_g4_status must be 'PASS', 'UNFROZEN', or 'FAIL'")
+
+    test_contract_bound_decision_sha256 = raw_state.get("test_contract_bound_decision_sha256")
+    if test_contract_bound_decision_sha256 is not None:
+        test_contract_bound_decision_sha256 = require_sha256_hex(
+            test_contract_bound_decision_sha256, "test_contract_bound_decision_sha256"
+        )
+
+    rule_verification_evidence = raw_state.get("rule_verification_evidence")
+    if rule_verification_evidence is not None:
+        if not isinstance(rule_verification_evidence, dict):
+            raise ValueError("rule_verification_evidence must be an object")
+        rve_keys = set(rule_verification_evidence.keys())
+        if not {"candidate_id", "results"}.issubset(rve_keys) or (
+            rve_keys - {"candidate_id", "results", "contract_sha256"}
+        ):
+            raise ValueError("rule_verification_evidence has missing or unsupported fields")
+        rve_cid = require_nonempty_str(
+            rule_verification_evidence["candidate_id"], "rule_verification_evidence.candidate_id"
+        )
+        rve_sha = rule_verification_evidence.get("contract_sha256")
+        if rve_sha is not None:
+            rve_sha = require_sha256_hex(rve_sha, "rule_verification_evidence.contract_sha256")
+        raw_results = rule_verification_evidence["results"]
+        if not isinstance(raw_results, list) or not raw_results:
+            raise ValueError("rule_verification_evidence.results must be a non-empty list")
+        parsed_results = []
+        seen_rve_rules = set()
+        for idx, res in enumerate(raw_results):
+            if not isinstance(res, dict) or set(res.keys()) != {"rule_id", "status", "evidence_ref"}:
+                raise ValueError(
+                    f"rule_verification_evidence.results[{idx}] must have exact keys rule_id, status, evidence_ref"
+                )
+            r_id = require_nonempty_str(
+                res["rule_id"], f"rule_verification_evidence.results[{idx}].rule_id"
+            )
+            if r_id in seen_rve_rules:
+                raise ValueError(f"Duplicate rule_id in rule_verification_evidence.results: {r_id}")
+            seen_rve_rules.add(r_id)
+            r_status = require_nonempty_str(
+                res["status"], f"rule_verification_evidence.results[{idx}].status"
+            ).upper()
+            if r_status not in RULE_VERIF_STATUSES:
+                raise ValueError(
+                    f"rule_verification_evidence.results[{idx}].status unsupported: {res['status']!r}"
+                )
+            parsed_results.append({
+                "rule_id": r_id,
+                "status": r_status,
+                "evidence_ref": require_nonempty_str(
+                    res["evidence_ref"], f"rule_verification_evidence.results[{idx}].evidence_ref"
+                ),
+            })
+        rule_verification_evidence = {
+            "candidate_id": rve_cid,
+            "contract_sha256": rve_sha,
+            "results": parsed_results,
+        }
+
+    expected_dc_sha = (
+        live_contract_report["decision_contract_sha256"]
+        if live_contract_report is not None
+        else decision_contract_sha256
+    )
+    expected_dc_ver = (
+        live_contract_report["contract_version"]
+        if live_contract_report is not None
+        else decision_contract_version
+    )
+    dc_active_in_state = (
+        live_contract_report is not None
+        or decision_contract_mode == "enforced"
+        or any(
+            v is not None
+            for v in (
+                decision_contract_sha256,
+                decision_contract_verified_sha256,
+                decision_contract_version,
+                decision_contract_check_status,
+                decision_contract_frozen,
+                decision_contract_verified_stage,
+                decision_contract_g4_status,
+                open_semantic_questions,
+                test_contract_bound_decision_sha256,
+                rule_verification_evidence,
+            )
+        )
+    )
+    require_contract_binding = (
+        live_contract_report is not None
+        or expected_dc_sha is not None
+        or expected_dc_ver is not None
+    )
+
     raw_receipts = raw_state["receipts"]
     if not isinstance(raw_receipts, list):
         raise ValueError("receipts must be a list")
@@ -356,7 +660,14 @@ def validate_state(raw_state):
     active_receipts = {}
     stale_receipts = []
     for raw_receipt in raw_receipts:
-        is_active, parsed = classify_receipt(raw_receipt, candidate_id)
+        is_active, parsed = classify_receipt(
+            raw_receipt,
+            candidate_id,
+            expected_contract_sha256=expected_dc_sha,
+            expected_contract_version=expected_dc_ver,
+            require_contract_binding=require_contract_binding,
+            include_stale_reason=dc_active_in_state,
+        )
         if not is_active:
             stale_receipts.append(parsed)
             continue
@@ -390,6 +701,17 @@ def validate_state(raw_state):
         "matrix_case_count": matrix_case_count,
         "sibling_audit_sha256": sibling_audit_sha256,
         "audited_sibling_branches": audited_sibling_branches,
+        "decision_contract_mode": decision_contract_mode,
+        "decision_contract_sha256": decision_contract_sha256,
+        "decision_contract_verified_sha256": decision_contract_verified_sha256,
+        "decision_contract_version": decision_contract_version,
+        "decision_contract_check_status": decision_contract_check_status,
+        "decision_contract_frozen": decision_contract_frozen,
+        "decision_contract_verified_stage": decision_contract_verified_stage,
+        "decision_contract_g4_status": decision_contract_g4_status,
+        "open_semantic_questions": open_semantic_questions,
+        "test_contract_bound_decision_sha256": test_contract_bound_decision_sha256,
+        "rule_verification_evidence": rule_verification_evidence,
         "active_receipts": active_receipts,
         "stale_receipts": stale_receipts,
     }
@@ -423,7 +745,284 @@ def missing_invariant_prerequisites(state):
     return missing
 
 
-def evaluate_state(state):
+def derive_live_contract_status(live_report, *, require_frozen=False):
+    gates = live_report["gates"]
+    if gates["G2"] == "UNKNOWN":
+        return "unknown"
+    if gates["G0"] == "FAIL":
+        return "fail_grounding"
+    if gates["G2"] == "FAIL":
+        return "fail_structural"
+    if gates["G1"] == "FAIL":
+        return "fail_semantic"
+    if gates["G4"] == "FAIL" or (
+        require_frozen and (not live_report.get("frozen") or gates["G4"] != "PASS")
+    ):
+        return "fail_freeze"
+    vf = live_report.get("verification_findings", {})
+    if vf.get("failed_targets"):
+        return "fail_verification"
+    if require_frozen and vf.get("unknown_targets"):
+        return "unknown"
+    return "pass"
+
+
+def evaluate_decision_contract_gate(state, live_contract_report):
+    contract_fields_present = any(
+        state[k] is not None
+        for k in (
+            "decision_contract_sha256",
+            "decision_contract_verified_sha256",
+            "decision_contract_version",
+            "decision_contract_check_status",
+            "decision_contract_frozen",
+            "decision_contract_verified_stage",
+            "decision_contract_g4_status",
+            "test_contract_bound_decision_sha256",
+            "rule_verification_evidence",
+        )
+    )
+    contract_active = (
+        live_contract_report is not None
+        or state["decision_contract_mode"] == "enforced"
+        or contract_fields_present
+    )
+    dc_active = contract_active or state["open_semantic_questions"] is not None
+    if not dc_active:
+        return False, [], [], None, [], {}, None
+
+    prereq_errors = []
+    active_sha = (
+        live_contract_report["decision_contract_sha256"]
+        if live_contract_report is not None
+        else state["decision_contract_sha256"]
+    )
+    active_ver = (
+        live_contract_report["contract_version"]
+        if live_contract_report is not None
+        else state["decision_contract_version"]
+    )
+
+    if live_contract_report is not None:
+        if (
+            state["decision_contract_sha256"] is not None
+            and state["decision_contract_sha256"] != live_contract_report["decision_contract_sha256"]
+        ):
+            prereq_errors.append("decision_contract_sha256_mismatch")
+        if (
+            state["decision_contract_version"] is not None
+            and state["decision_contract_version"] != live_contract_report["contract_version"]
+        ):
+            prereq_errors.append("decision_contract_version_mismatch")
+        if (
+            state["decision_contract_frozen"] is not None
+            and state["decision_contract_frozen"] != live_contract_report["frozen"]
+        ):
+            prereq_errors.append("decision_contract_freeze_conflict")
+        if (
+            state["decision_contract_g4_status"] is not None
+            and state["decision_contract_g4_status"] != live_contract_report["gates"]["G4"]
+        ):
+            prereq_errors.append("decision_contract_g4_conflict")
+
+    if contract_active and active_sha is None:
+        prereq_errors.append("decision_contract_sha256")
+
+    if (
+        state["decision_contract_verified_sha256"] is not None
+        and active_sha is not None
+        and state["decision_contract_verified_sha256"] != active_sha
+    ):
+        prereq_errors.append("decision_contract_stale_check")
+    elif contract_active and live_contract_report is None:
+        if state["decision_contract_verified_sha256"] is None:
+            prereq_errors.append("decision_contract_verified_sha256")
+        if state["decision_contract_check_status"] is None:
+            prereq_errors.append("decision_contract_check_status")
+
+    if contract_active and live_contract_report is None and state["stage"] == "code":
+        if state["decision_contract_frozen"] is not True:
+            prereq_errors.append("decision_contract_not_frozen")
+        if state["decision_contract_g4_status"] != "PASS":
+            prereq_errors.append("decision_contract_g4_not_passed")
+        if state["decision_contract_verified_stage"] is None:
+            prereq_errors.append("decision_contract_verified_stage")
+        elif state["decision_contract_verified_stage"] != "code":
+            prereq_errors.append("decision_contract_verified_stage_mismatch")
+
+    live_status = (
+        derive_live_contract_status(
+            live_contract_report, require_frozen=(state["stage"] == "code")
+        )
+        if live_contract_report is not None
+        else None
+    )
+    if (
+        live_status is not None
+        and state["decision_contract_check_status"] is not None
+        and state["decision_contract_check_status"] != live_status
+    ):
+        prereq_errors.append("decision_contract_status_conflict")
+
+    effective_status = (
+        live_status if live_status is not None else state["decision_contract_check_status"]
+    )
+
+    if effective_status == "unknown":
+        prereq_errors.append("decision_contract_check_unknown")
+    elif effective_status == "fail_grounding":
+        prereq_errors.append("decision_contract_grounding_failed")
+    elif effective_status == "fail_structural":
+        prereq_errors.append("decision_contract_structural_failed")
+    elif effective_status == "fail_freeze":
+        prereq_errors.append("decision_contract_not_frozen")
+
+    failed_rule_ids = set()
+    unknown_rule_ids = set()
+    unknown_target_ids = set()
+    incomplete_rule_ids = set()
+    active_targets = set()
+    required_targets = set()
+    if live_contract_report is not None:
+        vf = live_contract_report.get("verification_findings", {})
+        active_targets.update(vf.get("active_targets", []))
+        required_targets.update(vf.get("required_targets", []))
+        if state["stage"] == "code":
+            failed_rule_ids.update(vf.get("failed_targets", []))
+            unknown_rule_ids.update(vf.get("unknown_targets", []))
+
+    rve = state["rule_verification_evidence"]
+    if rve is not None:
+        if rve["candidate_id"] != state["candidate_id"]:
+            prereq_errors.append("rule_verification_stale_candidate")
+        if active_sha is not None and (
+            rve["contract_sha256"] is None or rve["contract_sha256"] != active_sha
+        ):
+            prereq_errors.append("rule_verification_stale_contract")
+        if live_contract_report is None:
+            prereq_errors.append("rule_verification_requires_live_contract")
+        else:
+            for res in rve["results"]:
+                rid = res["rule_id"]
+                if rid not in active_targets:
+                    unknown_target_ids.add(rid)
+                    continue
+                if res["status"] == "FAIL":
+                    failed_rule_ids.add(rid)
+                elif res["status"] == "UNKNOWN":
+                    unknown_rule_ids.add(rid)
+                elif res["status"] == "NOT_RUN" and state["stage"] == "code":
+                    incomplete_rule_ids.add(rid)
+            if state["stage"] == "code":
+                rve_pass_ids = {
+                    res["rule_id"]
+                    for res in rve["results"]
+                    if res["status"] == "PASS" and res["rule_id"] in active_targets
+                }
+                incomplete_rule_ids.update(
+                    required_targets - rve_pass_ids - failed_rule_ids - unknown_rule_ids
+                )
+
+    if unknown_target_ids:
+        prereq_errors.append("rule_verification_unknown_target")
+    if unknown_rule_ids:
+        prereq_errors.append("rule_verification_unknown")
+    if incomplete_rule_ids and not failed_rule_ids:
+        prereq_errors.append("rule_verification_incomplete")
+
+    if state["stage"] == "code":
+        bound_sha = state["test_contract_bound_decision_sha256"]
+        if bound_sha is not None and active_sha is not None and bound_sha != active_sha:
+            prereq_errors.append("test_contract_stale_for_decision_contract")
+        elif (
+            contract_active
+            and state["invariant_driven"]
+            and state["test_contract_lock_mode"] == "enforced"
+            and bound_sha is None
+        ):
+            prereq_errors.append("test_contract_bound_decision_sha256")
+
+    blocking_questions = []
+    if state["open_semantic_questions"]:
+        blocking_questions.extend(q for q in state["open_semantic_questions"] if q["blocking"])
+    if live_contract_report is not None and effective_status == "fail_semantic":
+        seen_ids = {q["id"] for q in blocking_questions}
+        for gq in live_contract_report["grill_me_questions"]:
+            if gq["question_id"] not in seen_ids:
+                blocking_questions.append({
+                    "id": gq["question_id"],
+                    "rule_ids": gq["rule_ids"],
+                    "question": gq["missing_decision_point"],
+                    "risk": gq["risk"],
+                    "blocking": True,
+                    "scenario": gq["concrete_scenario"],
+                    "required_authority": gq["required_authority"],
+                })
+
+    verified_dc = {"mode": state["decision_contract_mode"]}
+    if active_sha is not None:
+        verified_dc["decision_contract_sha256"] = active_sha
+    if active_ver is not None:
+        verified_dc["decision_contract_version"] = active_ver
+    if effective_status is not None:
+        verified_dc["check_status"] = effective_status
+    if live_contract_report is not None:
+        verified_dc["frozen"] = live_contract_report["frozen"]
+        verified_dc["g4_status"] = live_contract_report["gates"]["G4"]
+        verified_dc["verified_stage"] = state["stage"]
+    else:
+        if state["decision_contract_frozen"] is not None:
+            verified_dc["frozen"] = state["decision_contract_frozen"]
+        if state["decision_contract_g4_status"] is not None:
+            verified_dc["g4_status"] = state["decision_contract_g4_status"]
+        if state["decision_contract_verified_stage"] is not None:
+            verified_dc["verified_stage"] = state["decision_contract_verified_stage"]
+    if state["stage"] == "code" and state["test_contract_bound_decision_sha256"] is not None:
+        verified_dc["test_contract_bound_decision_sha256"] = state["test_contract_bound_decision_sha256"]
+
+    rve_details = {}
+    if unknown_target_ids:
+        rve_details["unknown_verification_rule_ids"] = sorted(unknown_target_ids)
+    if unknown_rule_ids:
+        rve_details["unknown_status_rule_ids"] = sorted(unknown_rule_ids)
+    if failed_rule_ids:
+        rve_details["failed_rule_ids"] = sorted(failed_rule_ids)
+    if incomplete_rule_ids:
+        rve_details["incomplete_verification_rule_ids"] = sorted(incomplete_rule_ids)
+
+    return True, prereq_errors, blocking_questions, effective_status, sorted(failed_rule_ids), rve_details, verified_dc
+
+
+def triage_rework_target(stage, blocking):
+    cats = {item["category"] for item in blocking if "category" in item}
+    rule_ids = sorted({rid for item in blocking for rid in item.get("rule_ids", [])})
+    if not cats and not rule_ids:
+        return None
+    if "semantic_ambiguity" in cats:
+        target = "clarification_then_plan"
+        clarification_required = True
+        requires_plan_return = stage == "code"
+    elif cats & {"missing_axis", "contract_defect", "structural_error"}:
+        target = "plan_and_contract"
+        clarification_required = False
+        requires_plan_return = stage == "code"
+    elif "test_defect" in cats:
+        target = "test_contract_adjudication"
+        clarification_required = False
+        requires_plan_return = False
+    else:
+        target = "implementation" if stage == "code" else "plan_and_contract"
+        clarification_required = False
+        requires_plan_return = False
+    return {
+        "rework_target": target,
+        "affected_rule_ids": rule_ids,
+        "requires_plan_return": requires_plan_return,
+        "clarification_required": clarification_required,
+    }
+
+
+def evaluate_state(state, live_contract_report=None):
     round_num = state["round"]
     max_rounds = state["max_rounds"]
     primary_group = (
@@ -457,6 +1056,17 @@ def evaluate_state(state):
     }
     if state["slice_id"] is not None:
         report["slice_id"] = state["slice_id"]
+    if live_contract_report is not None:
+        report["decision_contract"] = {
+            "contract_id": live_contract_report["contract_id"],
+            "contract_version": live_contract_report["contract_version"],
+            "frozen": live_contract_report["frozen"],
+            "decision_contract_sha256": live_contract_report["decision_contract_sha256"],
+            "overall_status": live_contract_report["overall_status"],
+            "recommended_action": live_contract_report["recommended_action"],
+            "gates": live_contract_report["gates"],
+            "metrics": live_contract_report["metrics"],
+        }
 
     if state["consecutive_infra_failures"] >= state["max_consecutive_infra_failures"]:
         report.update(
@@ -497,6 +1107,35 @@ def evaluate_state(state):
             max_test_contract_disputes=state["max_test_contract_disputes"],
         )
         return 1, report
+
+    dc_active, dc_prereqs, blocking_questions, dc_status, failed_rule_ids, rve_details, verified_dc = (
+        evaluate_decision_contract_gate(state, live_contract_report)
+    )
+    if dc_active:
+        if dc_prereqs:
+            report.update(
+                action="hold_prerequisite",
+                missing_prerequisites=dc_prereqs,
+                **rve_details,
+            )
+            return 1, report
+        if dc_status == "fail_semantic" or blocking_questions:
+            report.update(
+                action="hold_clarification",
+                recommended_route="targeted_grill_me",
+                blocking_questions=blocking_questions,
+            )
+            return 1, report
+        if failed_rule_ids or dc_status == "fail_verification":
+            report.update(
+                action="hold_verification_failure",
+                rework_target="implementation",
+                failed_rule_ids=failed_rule_ids,
+            )
+            if rve_details.get("incomplete_verification_rule_ids"):
+                report["incomplete_verification_rule_ids"] = rve_details["incomplete_verification_rule_ids"]
+            return 1, report
+        report["verified_decision_contract"] = verified_dc
 
     missing_prereqs = missing_invariant_prerequisites(state)
     if missing_prereqs:
@@ -548,6 +1187,31 @@ def evaluate_state(state):
             )
             return 1, report
 
+        incomplete_roles = [r for r in roles if active[r]["incomplete_coverage"]]
+        if incomplete_roles:
+            blocking = [item for r in roles for item in active[r]["blocking"]]
+            unstructured = [r for r in roles if active[r]["unstructured_rejection"]]
+            report.update(
+                action="hold_incomplete_review",
+                active_group=group_name,
+                incomplete_roles=incomplete_roles,
+                review_budget_exhausted_roles=[
+                    r for r in incomplete_roles if active[r]["review_budget_exhausted"]
+                ],
+                unchecked_required_items={
+                    r: active[r]["unchecked_required_items"]
+                    for r in incomplete_roles
+                    if active[r]["unchecked_required_items"]
+                },
+            )
+            if blocking or unstructured:
+                report.update(
+                    blocking_count=len(blocking) + len(unstructured),
+                    blocking_findings=blocking,
+                    unstructured_rejections=unstructured,
+                )
+            return 1, report
+
         blocking = [item for r in roles for item in active[r]["blocking"]]
         unstructured = [r for r in roles if active[r]["unstructured_rejection"]]
         if blocking or unstructured:
@@ -588,6 +1252,9 @@ def evaluate_state(state):
                 next_review_scope="delta",
                 next_first_group=group_name,
             )
+            triage = triage_rework_target(state["stage"], blocking)
+            if triage is not None:
+                report.update(triage)
             return 0, report
 
     report["action"] = "advance_gate"
@@ -759,6 +1426,12 @@ def build_parser():
 
     eval_parser = subparsers.add_parser("evaluate", help="Evaluate convergence gate state")
     eval_parser.add_argument("--state", required=True, type=Path, help="Path to round state JSON")
+    eval_parser.add_argument(
+        "--decision-contract",
+        type=Path,
+        default=None,
+        help="Optional path to decision contract JSON for live G0/G1/G2/G4 gating",
+    )
 
     hash_parser = subparsers.add_parser(
         "test-contract-hash",
@@ -802,17 +1475,32 @@ def main():
     try:
         if args.command == "evaluate":
             raw_state = read_json(args.state.read_bytes())
-            state = validate_state(raw_state)
-            exit_code, report = evaluate_state(state)
+            if not isinstance(raw_state, dict):
+                raise ValueError("State JSON must be an object")
+            live_contract_report = None
+            if args.decision_contract is not None:
+                raw_stage = raw_state.get("stage")
+                req_frozen = isinstance(raw_stage, str) and raw_stage.strip() == "code"
+                _, live_contract_report = evaluate_contract(
+                    args.decision_contract.read_bytes(),
+                    require_frozen=req_frozen,
+                )
+            state = validate_state(raw_state, live_contract_report=live_contract_report)
+            exit_code, report = evaluate_state(state, live_contract_report=live_contract_report)
         elif args.command == "test-contract-hash":
             exit_code, report = run_test_contract_hash(args)
         else:
             exit_code, report = run_preflight(args)
-    except (OSError, ValueError, RecursionError) as error:
+    except (OSError, ValueError, TypeError, RecursionError, InvalidOperation) as error:
         print(f"Convergence check failed: {error}", file=sys.stderr)
         return 2
 
-    print(json.dumps(report, ensure_ascii=False, indent=2))
+    try:
+        output = dumps_json(report)
+    except (ValueError, TypeError, RecursionError, InvalidOperation) as error:
+        print(f"Convergence check failed: {error}", file=sys.stderr)
+        return 2
+    print(output)
     return exit_code
 
 

@@ -18,7 +18,7 @@
 | 局部复核 | 有一个值得独立判断的具体风险 | Main 优先交给 AGY Orchestrator 只读复核，核实结论并完成交付。 |
 | 完整红蓝 | 用户或仓库要求完整签审，或关键方案需要独立审查 | 方案四方通过后才能实现，代码完成必要测试和四方签审后才能交付。 |
 
-新的完整红蓝 Run 默认由 **Sol `medium`** 担任 Main，负责派工、收回执与门禁推进，并按[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)执行防发散约束。建单前先运行 7 项风险分级检查（`check_review_risk.py`，依据 `high_dimensional_decision_logic` 与 `confirmed_rework_rounds` 确定性输出 `"profile": "invariant_driven" | "standard"`，`--legacy-v1` 仅用于恢复旧版 Run）与范围拆分阈值（涉及 `>= 3` 个高风险子系统、补丁 `> 120 KB`、`> 15` 个文件或 `> 1,500` 改动行则建议拆分）。进入 `invariant_driven` 模式时，方案须附紧凑的 `Orthogonal Invariant Spec`，实现阶段严格按方案声明的 `slice_id` 边界切片并在交付前完成跨切片集成验证；默认冻结极简契约骨架（如需新边界签名）后派发隔离的[契约测试作者](.agents/skills/orca-redblue/references/agents/test-author.md)产出真实路径测试并经 `check_convergence.py test-contract-hash` 哈希锁定（`locked_test_contract_sha256 == observed_test_contract_sha256`；私改测试阻断于 `test_contract_sha256_mismatch`，真实规则冲突走 `spec_test_dispute` → `hold_dispute` / `max_test_contract_disputes = 1`），每轮代码均须交付组合矩阵证据（`matrix_evidence_sha256`、`matrix_case_count >= 1`），第 2 轮起强制把受损不变量收口至共享实现并交付兄弟分支审计表（`sibling_audit_sha256`、`audited_sibling_branches`），由 `check_convergence.py` 通过 `hold_prerequisite` 机检门禁。未解决的复杂证据冲突、`P1` 严重度争议或 `spec_test_dispute` 均交给同一 Run 内[独立的 `max` 会话](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication)裁决。首轮先并行派 Gemini 红、蓝方，再并行派 Astra 红、蓝方审阅全量冻结输入（补丁 `> 64 KB` 仅走只读快照与清单）；仅确认的 `P0`/`P1` 缺陷阻断放行（`P2`/`P3` 记为 Deferred Follow-ups）。第 2 轮起采用**增量复审**并由**打回组优先**收敛，收口前再由第一组对累计增量做一次最终确认；触发轮次或收敛熔断时暂停在**收敛决策门**交由用户裁决（含 `max_test_contract_disputes = 1`）。
+新的完整红蓝 Run 默认由 **Sol `medium`** 担任 Main，负责派工、收回执与门禁推进，并按[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)执行防发散约束。建单前先运行 7 项风险分级检查（`check_review_risk.py`，依据 `high_dimensional_decision_logic` 与 `confirmed_rework_rounds` 确定性输出 `"profile": "invariant_driven" | "standard"`，`--legacy-v1` 仅用于恢复旧版 Run）与范围拆分阈值（涉及 `>= 3` 个高风险子系统、补丁 `> 120 KB`、`> 15` 个文件或 `> 1,500` 改动行则建议拆分）。进入 `invariant_driven` 模式时，方案须附紧凑的 `Orthogonal Invariant Spec` 及可机检的[版本化决策契约](.agents/skills/orca-redblue/references/decision-contract.md)（由 `check_decision_contract.py` 执行 `G0`–`G4` 门禁：组合覆盖/优先级冲突/不变量与蜕变关系检查、证据与授权分离、语义未决项路由至 `hold_clarification` 定向 Grill-me、单源 Markdown 渲染及 `contract_sha256`/`contract_version` 绑定），实现阶段严格按方案声明的 `slice_id` 边界切片并在交付前完成跨切片集成验证；默认冻结极简契约骨架（如需新边界签名）后派发隔离的[契约测试作者](.agents/skills/orca-redblue/references/agents/test-author.md)产出真实路径测试并经 `check_convergence.py test-contract-hash` 哈希锁定（`locked_test_contract_sha256 == observed_test_contract_sha256`；私改测试阻断于 `test_contract_sha256_mismatch`，真实规则冲突走 `spec_test_dispute` → `hold_dispute` / `max_test_contract_disputes = 1`），每轮代码均须交付组合矩阵证据（`matrix_evidence_sha256`、`matrix_case_count >= 1`），第 2 轮起强制把受损不变量收口至共享实现并交付兄弟分支审计表（`sibling_audit_sha256`、`audited_sibling_branches`），由 `check_convergence.py` 通过 `hold_prerequisite`、`hold_clarification` 与 `hold_incomplete_review` 机检门禁。未解决的复杂证据冲突、`P1` 严重度争议或 `spec_test_dispute` 均交给同一 Run 内[独立的 `max` 会话](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication)裁决。首轮先并行派 Gemini 红、蓝方，再并行派 Astra 红、蓝方审阅全量冻结输入（补丁 `> 64 KB` 仅走只读快照与清单）；仅确认的 `P0`/`P1` 缺陷阻断放行（`P2`/`P3` 记为 Deferred Follow-ups）。第 2 轮起采用**增量复审**并由**打回组优先**收敛，收口前再由第一组对累计增量做一次最终确认；触发轮次或收敛熔断时暂停在**收敛决策门**交由用户裁决（含 `max_test_contract_disputes = 1`）。
 
 ## 全链路 UML
 
@@ -274,7 +274,7 @@ sequenceDiagram
 | 完整红蓝 · 第二组（Astra 红 / 蓝） | 原生 Codex · 部署指定的 **Astra** 型号 · `max` | 仅在第一组双 `PASS` 后启动，独立复核冻结原始材料，不读第一组报告。 |
 | 完整红蓝 · 契约测试作者 | 原生 Codex · `<审查模型>` · `max` | `invariant_driven` 默认启用；与实现者完全隔离，将冻结的 `Orthogonal Invariant Spec` 与契约骨架转化为哈希锁定的真实路径测试（`locked_test_contract_sha256`）。 |
 | 完整红蓝 · 实现与代码返修 | 原生 Codex · `<实现模型>` · `max` | 仅消费已批准方案 ID（`invariant_driven` 下须通过未篡改的锁定契约测试）；实现者不得签审自己的代码。 |
-| 简单执行（机械子任务） | 1. **确定性本地脚本优先**（`check_review_risk.py`、`check_convergence.py`、`check_acceptance.py`、`agy_quota.py`、`publish_round.py`、`cleanup_projects.py`）<br>2. **限定文本理解** → 部署可用 `Sol low`（有工具分流时常规摘要才用 `Sol medium`）<br>3. **授权 API 执行** → 部署选定的 OpenAI API provider 与实际模型选择器 | 优先不消耗 LLM；API 通道异常时按下方故障恢复顺序回退原生 Codex。 |
+| 简单执行（机械子任务） | 1. **确定性本地脚本优先**（`check_review_risk.py`、`check_decision_contract.py`、`check_convergence.py`、`check_acceptance.py`、`agy_quota.py`、`publish_round.py`、`cleanup_projects.py`）<br>2. **限定文本理解** → 部署可用 `Sol low`（有工具分流时常规摘要才用 `Sol medium`）<br>3. **授权 API 执行** → 部署选定的 OpenAI API provider 与实际模型选择器 | 优先不消耗 LLM；API 通道异常时按下方故障恢复顺序回退原生 Codex。 |
 
 ### AGY 账号选择与 OpenAI API 异常回退优先级
 
@@ -319,6 +319,7 @@ sequenceDiagram
 ## 参考（以下 Skill 规范以英文单一版本维护）
 
 - 路由选择和本地风险检查。[风险分级](.agents/skills/orca-redblue/references/risk-routing.md)
+- 决策契约 G0–G4 机检、证据与授权溯源及定向 Grill-me。[决策契约与语义验证](.agents/skills/orca-redblue/references/decision-contract.md)
 - 严重度分级门禁、正交不变量驱动收敛、契约切片对齐、增量复审、打回组优先与 `hold_prerequisite`/熔断机制。[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)（架构设计与实战重构示例：[v2 正交不变量收敛方案](docs/iterations/orca-redblue/v2-orthogonal-invariant-convergence.md)）
 - 正式 Gemini 审查的额度核对和任务重启。[AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)
 - `agy acp` 直连 stdio 传输、有界分页快照读取与帧元数据追踪。[AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)
