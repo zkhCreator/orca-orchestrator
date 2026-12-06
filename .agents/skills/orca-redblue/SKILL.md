@@ -23,7 +23,7 @@ Prefer **Orchestrator** in Google's official Antigravity CLI `agy`. Start a fres
 
 Provide the reviewer with [Local Reviewer Spec](references/agents/local-reviewer.md), the original requirements, a single decidable risk question, relevant code changes, and existing verification evidence. Main verifies findings from actual entry points or candidate artifacts and owns fixes and validation.
 
-When AGY Orchestrator is unavailable, an ordinary Local Review may go to a new independent read-only session, and using the same model as the implementer is permitted. If the user or repository mandates a specific reviewer, follow that mandate. State the actual reviewer and verification results upon delivery. Gemini reviews in the formal flow follow that flow's AGY recovery rules.
+When AGY Orchestrator is unavailable, an ordinary Local Review may go to a new independent read-only session, and using the same model as the implementer is permitted. If the user or repository mandates a specific reviewer, follow that mandate. State the actual reviewer and verification results upon delivery. Gemini reviews in the formal flow follow that flow's AGY recovery rules. Programmatic or self-managed `agy acp` sessions must follow [AGY ACP Transport](references/agy-acp-transport.md) (direct child-process stdio pipes without FIFO or shell-pipeline interposition, bounded paged snapshot reads, and sanitized frame-metadata tracing).
 
 ## Preflight, Trial Run, and Resume
 
