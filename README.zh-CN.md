@@ -280,7 +280,7 @@ sequenceDiagram
 
 - **AGY 账号选择优先级**（见 [AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)）：
   1. 当前官方 `agy` 已登录账号若在部署者授权列表中，且目标 Gemini 池的**所有适用窗口**（如 `5h` 与 `weekly`）剩余额度均 `> 0` → **优先沿用**。
-  2. 否则按授权列表顺序选择下一个所有适用窗口均 `> 0` 的账号，并在实际启动器上下文重新核对账号与模型额度（`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`）。
+  2. 否则通过 Orca 托管账号（`orca account list --agent antigravity --json` / `orca account select --agent antigravity --account <account-id> --json`，或官方 `agy` CLI 账号选择器）按授权列表顺序切换至下一个所有适用窗口均 `> 0` 的账号，并在实际启动器上下文中新启官方 `agy` 重新核对账号与模型额度（`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`）。
   3. 若列表中所有授权账号均无可用额度 → 保留现场与未完成门禁，标记 `BLOCKED` 等待恢复。
 - **AGY ACP 传输与快照规范**（见 [AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)）：自管 `agy acp` 审查必须由驱动脚本直接通过子进程 stdio 管道拉起 `agy acp`（读取缓冲 `>= 16 MiB`，禁止 FIFO 或 shell 管道中转），`> 64 KB` 快照须拆分为有界顺序分页（每页 `<= 7–8 KB`、每轮一页、禁止并行工具调用）并同时核对精确页标记回执、`end_turn` 正式响应与协调方读取审计日志，使用同拓扑多页预检样本验证通道，并记录仅含 `phase`、`request_id` 等字段的脱敏帧元数据日志。
 - **OpenAI API 异常恢复优先级**（见 [OpenAI API 异常恢复](.agents/skills/orca-redblue/references/formal-review.md#openai-api-exception-recovery)）：
@@ -326,4 +326,3 @@ sequenceDiagram
 - 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.md)
 - 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)
 - 试跑与审查 Run 生成的临时项目盘点、残留终端与探针进程清理、隐藏及注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.md)
-- 可选本机扩展（不包含在默认 Skill 中）：[Cockpit Tools AGY 选号辅助](extensions/agy-cockpit-accounts/SKILL.md)

@@ -56,14 +56,3 @@ $orca-redblue Please run a first-time deployment preflight in the current reposi
 ```
 
 Preflight verifies local CLI commands, role routing, and workspace isolation capabilities. Before formal production use, validate dispatch, blind review, tests, and receipts on a small change inside a temporary repository: [Preflight & Trial Run](.agents/skills/orca-redblue/references/formal-review.md#intake-and-preflight).
-
-## Optional Local Extensions
-
-`extensions/agy-cockpit-accounts/` is excluded from `.agents/skills/orca-redblue` by default so third-party account tools are not bundled into target repositories. If your local workstation uses Cockpit Tools or `cockpit-cli` for Antigravity quota checks and account switching, install it separately to your personal user skills directory:
-
-```sh
-mkdir -p ~/.codex/skills
-cp -R /path/to/orca-orchestrator/extensions/agy-cockpit-accounts ~/.codex/skills/agy-cockpit-accounts
-```
-
-See [extensions/agy-cockpit-accounts/SKILL.md](extensions/agy-cockpit-accounts/SKILL.md) for usage and verification rules.

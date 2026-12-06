@@ -56,14 +56,3 @@ $orca-redblue 请在当前仓库做首次部署预检，报告 Skill 路径、�
 ```
 
 预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑 (EN)](.agents/skills/orca-redblue/references/formal-review.md#intake-and-preflight)
-
-## 可选本机扩展
-
-`extensions/agy-cockpit-accounts/` 默认不包含在 `.agents/skills/orca-redblue` 中，避免将第三方账号工具随默认 Skill 复制到目标仓库。如果仅你本机需要通过 Cockpit Tools 或 `cockpit-cli` 查看配额并切换 Antigravity 账号，可单独安装到本机个人技能目录：
-
-```sh
-mkdir -p ~/.codex/skills
-cp -R /path/to/orca-orchestrator/extensions/agy-cockpit-accounts ~/.codex/skills/agy-cockpit-accounts
-```
-
-具体说明与核验规则见 [extensions/agy-cockpit-accounts/SKILL.md](extensions/agy-cockpit-accounts/SKILL.md)（英文单一版本）。
