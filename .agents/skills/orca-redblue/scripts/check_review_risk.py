@@ -18,13 +18,15 @@ import sys
 from check_acceptance import read_json
 
 
-RISK_FIELDS = (
+LEGACY_V1_RISK_FIELDS = (
     "access_or_privacy",
     "stored_data_or_compatibility",
     "async_state_or_retry",
     "public_contract_or_external_effect",
     "material_review_conflict",
 )
+INVARIANT_FIELD = "high_dimensional_decision_logic"
+RISK_FIELDS = (*LEGACY_V1_RISK_FIELDS, INVARIANT_FIELD)
 ROUND_FIELD = "confirmed_rework_rounds"
 
 CODE_SUFFIXES = frozenset({
@@ -55,16 +57,19 @@ CHANGE_SIGNALS = {
         rb"\b(?:APIRouter|URLRequest|HTTPMethod)\b|@\w+\.(?:get|post|put|patch|delete|route)\s*\("
     ),
 }
-ASSERTION = re.compile(rb"\b(?:XCTAssert\w*|XCTFail|assert|self\.assert\w+)\b")
+ASSERTION = re.compile(
+    rb"(?:\b(?:XCTAssert\w*|XCTFail|assert|self\.assert\w+)\b|(?<!\w)#(?:expect|require)\s*\()"
+)
 
 
-def metadata_triggers(raw):
+def metadata_triggers(raw, *, legacy_v1=False):
     metadata = read_json(raw)
-    if not isinstance(metadata, dict) or metadata.keys() - {*RISK_FIELDS, ROUND_FIELD}:
+    active_fields = LEGACY_V1_RISK_FIELDS if legacy_v1 else RISK_FIELDS
+    if not isinstance(metadata, dict) or metadata.keys() - {*active_fields, ROUND_FIELD}:
         raise ValueError("Expected only the documented risk fields")
 
     triggers = []
-    for name in RISK_FIELDS:
+    for name in active_fields:
         value = metadata.get(name)
         if value is None:
             triggers.append(f"{name}:unknown")
@@ -80,7 +85,14 @@ def metadata_triggers(raw):
         raise ValueError(f"{ROUND_FIELD} must be a nonnegative integer or null")
     elif rounds >= 2:
         triggers.append(f"{ROUND_FIELD}:multiple")
-    return triggers
+
+    rework_triggered = type(rounds) is int and rounds >= 2
+    if legacy_v1:
+        invariant_driven = rework_triggered
+    else:
+        invariant_driven = (metadata.get(INVARIANT_FIELD) is not False) or rework_triggered
+    profile = "invariant_driven" if invariant_driven else "standard"
+    return triggers, profile
 
 
 def changed_paths(raw):
@@ -137,19 +149,29 @@ def main():
     parser.add_argument("--stage", required=True, choices=("plan", "code"))
     parser.add_argument("--metadata", required=True, type=Path)
     parser.add_argument("--patch", type=Path)
+    parser.add_argument(
+        "--legacy-v1",
+        action="store_true",
+        help="Accept the legacy 6-field v1 metadata schema for resumed pre-v2 Runs",
+    )
     args = parser.parse_args()
     if (args.stage == "code") != (args.patch is not None):
         parser.error("--patch is required for code and only accepted for code")
 
     try:
         metadata = args.metadata.read_bytes()
-        triggers = metadata_triggers(metadata)
-        report = {"stage": args.stage, "metadata_sha256": hashlib.sha256(metadata).hexdigest()}
+        triggers, profile = metadata_triggers(metadata, legacy_v1=args.legacy_v1)
+        report = {
+            "stage": args.stage,
+            "schema_version": "v1" if args.legacy_v1 else "v2",
+            "profile": profile,
+            "metadata_sha256": hashlib.sha256(metadata).hexdigest(),
+        }
         if args.patch:
             patch = args.patch.read_bytes()
             triggers.extend(patch_triggers(patch))
             report["patch_sha256"] = hashlib.sha256(patch).hexdigest()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
         print(f"Risk check unavailable: {error}", file=sys.stderr)
         return 2
 

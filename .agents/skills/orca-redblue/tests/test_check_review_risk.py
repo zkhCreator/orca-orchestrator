@@ -14,13 +14,17 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts/check_review_risk.py"
 REPO = SCRIPT.parents[4]
-VERIFIED_STANDARD = {
+LEGACY_V1_STANDARD = {
     "access_or_privacy": False,
     "stored_data_or_compatibility": False,
     "async_state_or_retry": False,
     "public_contract_or_external_effect": False,
     "material_review_conflict": False,
     "confirmed_rework_rounds": 0,
+}
+VERIFIED_STANDARD = {
+    **LEGACY_V1_STANDARD,
+    "high_dimensional_decision_logic": False,
 }
 
 
@@ -37,11 +41,13 @@ class ReviewRiskCLITests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.scratch = Path(scratch.name)
 
-    def run_cli(self, facts, *, patch=None, stage=None, cwd=REPO):
+    def run_cli(self, facts, *, patch=None, stage=None, cwd=REPO, legacy_v1=False):
         metadata = self.scratch / "risk.json"
         metadata.write_text(facts if isinstance(facts, str) else json.dumps(facts), encoding="utf-8")
         stage = stage or ("code" if patch is not None else "plan")
         args = [sys.executable, "-B", str(SCRIPT), "--stage", stage, "--metadata", str(metadata)]
+        if legacy_v1:
+            args.append("--legacy-v1")
         if patch is not None:
             frozen_patch = self.scratch / "changes.patch"
             frozen_patch.write_text(patch, encoding="utf-8")
@@ -56,6 +62,8 @@ class ReviewRiskCLITests(unittest.TestCase):
     def test_plan_with_all_affirmatively_bounded_facts(self):
         result = self.report(VERIFIED_STANDARD)
         self.assertEqual(result["risk"], "standard")
+        self.assertEqual(result["profile"], "standard")
+        self.assertEqual(result["schema_version"], "v2")
         self.assertEqual(result["triggers"], [])
 
     def test_plan_with_omitted_or_unknown_facts_is_elevated(self):
@@ -130,6 +138,89 @@ class ReviewRiskCLITests(unittest.TestCase):
                 result = self.run_cli(VERIFIED_STANDARD, **kwargs)
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
+
+    def test_high_dimensional_decision_logic_and_rework_drive_invariant_profile(self):
+        confirmed = self.report(dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True))
+        self.assertEqual(confirmed["risk"], "elevated")
+        self.assertEqual(confirmed["profile"], "invariant_driven")
+        self.assertIn("high_dimensional_decision_logic:confirmed", confirmed["triggers"])
+
+        for missing_fact in (
+            dict(LEGACY_V1_STANDARD),
+            dict(VERIFIED_STANDARD, high_dimensional_decision_logic=None),
+        ):
+            with self.subTest(missing_fact=missing_fact):
+                unknown = self.report(missing_fact)
+                self.assertEqual(unknown["risk"], "elevated")
+                self.assertEqual(unknown["profile"], "invariant_driven")
+                self.assertIn("high_dimensional_decision_logic:unknown", unknown["triggers"])
+
+        reworked = self.report(dict(VERIFIED_STANDARD, confirmed_rework_rounds=2))
+        self.assertEqual(reworked["risk"], "elevated")
+        self.assertEqual(reworked["profile"], "invariant_driven")
+        self.assertIn("confirmed_rework_rounds:multiple", reworked["triggers"])
+
+        for invalid in (
+            dict(VERIFIED_STANDARD, high_dimensional_decision_logic="no"),
+            dict(VERIFIED_STANDARD, high_dimensional_decision_logic=1),
+            dict(VERIFIED_STANDARD, high_dimensional_decision_logic=0),
+            "[" * 2000 + "]" * 2000,
+        ):
+            with self.subTest(invalid=invalid):
+                proc = self.run_cli(invalid)
+                self.assertEqual(proc.returncode, 2)
+                self.assertEqual(proc.stdout, "")
+
+        for rounds_omitted_or_null in (
+            dict(VERIFIED_STANDARD, confirmed_rework_rounds=None),
+            {k: v for k, v in VERIFIED_STANDARD.items() if k != "confirmed_rework_rounds"},
+        ):
+            with self.subTest(rounds_fact=rounds_omitted_or_null):
+                res = self.report(rounds_omitted_or_null)
+                self.assertEqual(res["risk"], "elevated")
+                self.assertEqual(res["profile"], "standard")
+                self.assertIn("confirmed_rework_rounds:unknown", res["triggers"])
+
+    def test_legacy_v1_flag_and_swift_testing_assertions(self):
+        v1_std = self.report(LEGACY_V1_STANDARD, legacy_v1=True)
+        self.assertEqual(v1_std["risk"], "standard")
+        self.assertEqual(v1_std["profile"], "standard")
+        self.assertEqual(v1_std["schema_version"], "v1")
+        self.assertEqual(v1_std["triggers"], [])
+
+        v1_unknown_rounds = self.report(dict(LEGACY_V1_STANDARD, confirmed_rework_rounds=None), legacy_v1=True)
+        self.assertEqual(v1_unknown_rounds["risk"], "elevated")
+        self.assertEqual(v1_unknown_rounds["profile"], "standard")
+
+        v1_rework = self.report(dict(LEGACY_V1_STANDARD, confirmed_rework_rounds=2), legacy_v1=True)
+        self.assertEqual(v1_rework["risk"], "elevated")
+        self.assertEqual(v1_rework["profile"], "invariant_driven")
+
+        v1_reject_v2 = self.run_cli(VERIFIED_STANDARD, legacy_v1=True)
+        self.assertEqual(v1_reject_v2.returncode, 2)
+        self.assertEqual(v1_reject_v2.stdout, "")
+
+        for macro in (
+            "#expect(result == 42)",
+            "#expect(throws: MyError.self) { run() }",
+            "try #require(value != nil)",
+        ):
+            with self.subTest(macro=macro):
+                patch = edit("Tests/AnnualRecapTests.swift", macro, "// relaxed")
+                report = self.report(VERIFIED_STANDARD, patch=patch)
+                self.assertEqual(report["risk"], "elevated")
+                self.assertIn("Tests/AnnualRecapTests.swift:removed_assertion", report["triggers"])
+
+        for non_macro in (
+            "// #expected and #requires check",
+            "// see https://example.com/doc#expect",
+            "#expect empty list comment",
+        ):
+            with self.subTest(non_macro=non_macro):
+                comment_patch = edit("Tests/AnnualRecapTests.swift", non_macro, "// cleaned")
+                comment_report = self.report(VERIFIED_STANDARD, patch=comment_patch)
+                self.assertEqual(comment_report["risk"], "standard")
+                self.assertEqual(comment_report["triggers"], [])
 
 
 if __name__ == "__main__":

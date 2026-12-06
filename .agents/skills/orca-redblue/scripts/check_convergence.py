@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Purpose: Evaluate formal review convergence gates and run host/payload preflight checks.
+"""Purpose: Evaluate formal review convergence gates, lock test contracts, and run preflight checks.
 
-Inputs/Outputs: Read a JSON round state file (`evaluate`) or inspect host free disk space
-and an optional Git patch (`preflight`), printing deterministic JSON decisions to stdout.
+Inputs/Outputs: Read a JSON round state file (`evaluate`), hash locked test-contract files
+(`test-contract-hash`), or inspect host free disk space and an optional Git patch (`preflight`),
+printing deterministic JSON decisions to stdout.
 Boundaries: Read-only and local-only. Does not dispatch Orca workers, modify Git state,
 or infer reviewer identity outside the supplied receipt records.
 """
@@ -46,7 +47,23 @@ STATE_OPTIONAL = frozenset({
     "same_root_rework_counts",
     "last_rejecting_group",
     "group1_passed_candidate_id",
+    "slice_id",
+    "invariant_driven",
+    "invariant_spec_sha256",
+    "test_contract_lock_mode",
+    "locked_test_contract_sha256",
+    "observed_test_contract_sha256",
+    "test_contract_dispute_status",
+    "test_contract_dispute_count",
+    "max_test_contract_disputes",
+    "matrix_evidence_sha256",
+    "matrix_case_count",
+    "sibling_audit_sha256",
+    "audited_sibling_branches",
 })
+TEST_CONTRACT_LOCK_MODES = frozenset({"enforced", "legacy_v2_lite"})
+DISPUTE_STATUSES = frozenset({"open", "resolved_update_test", "resolved_fix_code"})
+SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 RECEIPT_REQUIRED = frozenset({"role", "candidate_id", "verdict"})
 RECEIPT_ALLOWED = RECEIPT_REQUIRED | {"findings"}
 FINDING_ALLOWED = frozenset({"id", "severity", "adjudication", "outside_delta", "summary"})
@@ -68,6 +85,24 @@ def require_int(value, field, minimum=0):
     if type(value) is not int or value < minimum:
         raise ValueError(f"{field} must be an integer >= {minimum}")
     return value
+
+
+def require_bool(value, field):
+    if type(value) is not bool:
+        raise ValueError(f"{field} must be a boolean")
+    return value
+
+
+def require_sha256_hex(value, field):
+    if not isinstance(value, str) or not SHA256_HEX_RE.fullmatch(value):
+        raise ValueError(f"{field} must be a 64-character lowercase hex SHA-256 digest")
+    return value
+
+
+def require_nonempty_str_list(value, field):
+    if not isinstance(value, list):
+        raise ValueError(f"{field} must be a list")
+    return [require_nonempty_str(item, f"{field}[]") for item in value]
 
 
 def normalize_role(raw_role):
@@ -241,6 +276,79 @@ def validate_state(raw_state):
     if g1_passed_cid is not None:
         g1_passed_cid = require_nonempty_str(g1_passed_cid, "group1_passed_candidate_id")
 
+    slice_id = raw_state.get("slice_id")
+    if slice_id is not None:
+        slice_id = require_nonempty_str(slice_id, "slice_id")
+
+    if "invariant_driven" in raw_state:
+        invariant_driven = require_bool(raw_state["invariant_driven"], "invariant_driven")
+    else:
+        invariant_driven = False
+
+    invariant_spec_sha256 = raw_state.get("invariant_spec_sha256")
+    if invariant_spec_sha256 is not None:
+        invariant_spec_sha256 = require_sha256_hex(invariant_spec_sha256, "invariant_spec_sha256")
+
+    if "test_contract_lock_mode" in raw_state:
+        test_contract_lock_mode = require_nonempty_str(
+            raw_state["test_contract_lock_mode"], "test_contract_lock_mode"
+        )
+    else:
+        test_contract_lock_mode = "enforced"
+    if test_contract_lock_mode not in TEST_CONTRACT_LOCK_MODES:
+        raise ValueError("test_contract_lock_mode must be 'enforced' or 'legacy_v2_lite'")
+
+    locked_test_contract_sha256 = raw_state.get("locked_test_contract_sha256")
+    if locked_test_contract_sha256 is not None:
+        locked_test_contract_sha256 = require_sha256_hex(
+            locked_test_contract_sha256, "locked_test_contract_sha256"
+        )
+
+    observed_test_contract_sha256 = raw_state.get("observed_test_contract_sha256")
+    if observed_test_contract_sha256 is not None:
+        observed_test_contract_sha256 = require_sha256_hex(
+            observed_test_contract_sha256, "observed_test_contract_sha256"
+        )
+
+    dispute_status = raw_state.get("test_contract_dispute_status")
+    if dispute_status is not None:
+        dispute_status = require_nonempty_str(dispute_status, "test_contract_dispute_status")
+        if dispute_status not in DISPUTE_STATUSES:
+            raise ValueError(
+                "test_contract_dispute_status must be 'open', 'resolved_update_test', 'resolved_fix_code', or null"
+            )
+
+    dispute_count = require_int(
+        raw_state.get("test_contract_dispute_count", 0),
+        "test_contract_dispute_count",
+        minimum=0,
+    )
+    max_disputes = require_int(
+        raw_state.get("max_test_contract_disputes", 1),
+        "max_test_contract_disputes",
+        minimum=1,
+    )
+    if dispute_status is not None and dispute_count < 1:
+        raise ValueError("test_contract_dispute_status requires test_contract_dispute_count >= 1")
+
+    matrix_evidence_sha256 = raw_state.get("matrix_evidence_sha256")
+    if matrix_evidence_sha256 is not None:
+        matrix_evidence_sha256 = require_sha256_hex(matrix_evidence_sha256, "matrix_evidence_sha256")
+
+    matrix_case_count = raw_state.get("matrix_case_count")
+    if matrix_case_count is not None:
+        matrix_case_count = require_int(matrix_case_count, "matrix_case_count", minimum=0)
+
+    sibling_audit_sha256 = raw_state.get("sibling_audit_sha256")
+    if sibling_audit_sha256 is not None:
+        sibling_audit_sha256 = require_sha256_hex(sibling_audit_sha256, "sibling_audit_sha256")
+
+    audited_sibling_branches = raw_state.get("audited_sibling_branches")
+    if audited_sibling_branches is not None:
+        audited_sibling_branches = require_nonempty_str_list(
+            audited_sibling_branches, "audited_sibling_branches"
+        )
+
     raw_receipts = raw_state["receipts"]
     if not isinstance(raw_receipts, list):
         raise ValueError("receipts must be a list")
@@ -269,9 +377,50 @@ def validate_state(raw_state):
         "same_root_rework_counts": same_root_counts,
         "last_rejecting_group": last_rejecting,
         "group1_passed_candidate_id": g1_passed_cid,
+        "slice_id": slice_id,
+        "invariant_driven": invariant_driven,
+        "invariant_spec_sha256": invariant_spec_sha256,
+        "test_contract_lock_mode": test_contract_lock_mode,
+        "locked_test_contract_sha256": locked_test_contract_sha256,
+        "observed_test_contract_sha256": observed_test_contract_sha256,
+        "test_contract_dispute_status": dispute_status,
+        "test_contract_dispute_count": dispute_count,
+        "max_test_contract_disputes": max_disputes,
+        "matrix_evidence_sha256": matrix_evidence_sha256,
+        "matrix_case_count": matrix_case_count,
+        "sibling_audit_sha256": sibling_audit_sha256,
+        "audited_sibling_branches": audited_sibling_branches,
         "active_receipts": active_receipts,
         "stale_receipts": stale_receipts,
     }
+
+
+def missing_invariant_prerequisites(state):
+    if not state["invariant_driven"]:
+        return []
+    missing = []
+    if state["invariant_spec_sha256"] is None:
+        missing.append("invariant_spec_sha256")
+    if state["stage"] == "code":
+        if state["test_contract_lock_mode"] == "enforced":
+            locked = state["locked_test_contract_sha256"]
+            observed = state["observed_test_contract_sha256"]
+            if locked is None:
+                missing.append("locked_test_contract_sha256")
+            if observed is None:
+                missing.append("observed_test_contract_sha256")
+            elif locked is not None and observed != locked:
+                missing.append("test_contract_sha256_mismatch")
+        if state["matrix_evidence_sha256"] is None:
+            missing.append("matrix_evidence_sha256")
+        if state["matrix_case_count"] is None or state["matrix_case_count"] < 1:
+            missing.append("matrix_case_count")
+        if state["round"] >= 2:
+            if state["sibling_audit_sha256"] is None:
+                missing.append("sibling_audit_sha256")
+            if not state["audited_sibling_branches"]:
+                missing.append("audited_sibling_branches")
+    return missing
 
 
 def evaluate_state(state):
@@ -296,6 +445,7 @@ def evaluate_state(state):
         "candidate_id": state["candidate_id"],
         "round": round_num,
         "max_rounds": max_rounds,
+        "invariant_driven": state["invariant_driven"],
         "convergence_mode": round_num >= max_rounds,
         "review_scope": review_scope,
         "primary_group": primary_group,
@@ -305,6 +455,8 @@ def evaluate_state(state):
         "deferred_followups": deferred_followups,
         "ruled_out_findings": ruled_out_findings,
     }
+    if state["slice_id"] is not None:
+        report["slice_id"] = state["slice_id"]
 
     if state["consecutive_infra_failures"] >= state["max_consecutive_infra_failures"]:
         report.update(
@@ -314,9 +466,21 @@ def evaluate_state(state):
         )
         return 1, report
 
+    if state["test_contract_dispute_count"] > state["max_test_contract_disputes"]:
+        report.update(
+            action="pause_circuit_breaker",
+            circuit_breakers=["test_contract_dispute_cap_reached"],
+            test_contract_dispute_count=state["test_contract_dispute_count"],
+            max_test_contract_disputes=state["max_test_contract_disputes"],
+            decision_options=list(DECISION_OPTIONS),
+        )
+        return 1, report
+
     for group_name in (primary_group, confirm_group):
-        roles = GROUPS[group_name]
-        blocked_roles = [r for r in roles if r in active and active[r]["status"] == "blocked"]
+        blocked_roles = [
+            r for r in GROUPS[group_name]
+            if r in active and active[r]["status"] == "blocked"
+        ]
         if blocked_roles:
             report.update(
                 action="hold_blocked",
@@ -324,6 +488,40 @@ def evaluate_state(state):
                 blocked_roles=blocked_roles,
             )
             return 1, report
+
+    if state["test_contract_dispute_status"] == "open":
+        report.update(
+            action="hold_dispute",
+            test_contract_dispute_status="open",
+            test_contract_dispute_count=state["test_contract_dispute_count"],
+            max_test_contract_disputes=state["max_test_contract_disputes"],
+        )
+        return 1, report
+
+    missing_prereqs = missing_invariant_prerequisites(state)
+    if missing_prereqs:
+        report.update(
+            action="hold_prerequisite",
+            missing_prerequisites=missing_prereqs,
+        )
+        return 1, report
+
+    if state["invariant_driven"]:
+        verified = {"invariant_spec_sha256": state["invariant_spec_sha256"]}
+        if state["stage"] == "code":
+            verified["test_contract_lock_mode"] = state["test_contract_lock_mode"]
+            if state["test_contract_lock_mode"] == "enforced":
+                verified["locked_test_contract_sha256"] = state["locked_test_contract_sha256"]
+                verified["observed_test_contract_sha256"] = state["observed_test_contract_sha256"]
+            verified["matrix_evidence_sha256"] = state["matrix_evidence_sha256"]
+            verified["matrix_case_count"] = state["matrix_case_count"]
+            if round_num >= 2:
+                verified["sibling_audit_sha256"] = state["sibling_audit_sha256"]
+                verified["audited_sibling_branches"] = state["audited_sibling_branches"]
+        report["verified_prerequisites"] = verified
+
+    for group_name in (primary_group, confirm_group):
+        roles = GROUPS[group_name]
 
         missing = [r for r in roles if r not in active]
         if missing:
@@ -492,12 +690,93 @@ def run_preflight(args):
     return (1 if warnings else 0), report
 
 
+def run_test_contract_hash(args):
+    if not args.root.exists() or not args.root.is_dir():
+        raise ValueError(f"Root path must be an existing directory: {args.root}")
+    root_resolved = args.root.resolve()
+
+    expected_sha256 = None
+    if args.expected is not None:
+        expected_sha256 = require_sha256_hex(args.expected, "--expected")
+
+    seen_paths = set()
+    entries = []
+    for raw_rel in args.files:
+        if not isinstance(raw_rel, str) or not raw_rel.strip():
+            raise ValueError("--files entries must be non-empty relative paths")
+        rel_input = Path(raw_rel)
+        if rel_input.is_absolute() or ".." in rel_input.parts:
+            raise ValueError(f"Test-contract path must be relative inside root: {raw_rel!r}")
+        rel_posix = rel_input.as_posix()
+        if rel_posix in ("", "."):
+            raise ValueError(f"Test-contract path must name a file: {raw_rel!r}")
+        if rel_posix in seen_paths:
+            raise ValueError(f"Duplicate test-contract file path: {rel_posix!r}")
+        seen_paths.add(rel_posix)
+
+        candidate = root_resolved / rel_input
+        if not candidate.exists():
+            raise ValueError(f"Test-contract file does not exist: {rel_posix!r}")
+        target_resolved = candidate.resolve()
+        try:
+            target_resolved.relative_to(root_resolved)
+        except ValueError as exc:
+            raise ValueError(f"Test-contract symlink escapes root: {rel_posix!r}") from exc
+        if not target_resolved.is_file():
+            raise ValueError(f"Test-contract path must be a regular file: {rel_posix!r}")
+
+        raw_bytes = target_resolved.read_bytes()
+        entries.append({
+            "path": rel_posix,
+            "bytes": len(raw_bytes),
+            "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+        })
+
+    entries.sort(key=lambda item: item["path"])
+    manifest_payload = "".join(
+        f"{item['path']}\0{item['sha256']}\n" for item in entries
+    ).encode("utf-8")
+    aggregate = hashlib.sha256(manifest_payload).hexdigest()
+
+    report = {
+        "root": str(root_resolved),
+        "test_contract_sha256": aggregate,
+        "file_count": len(entries),
+        "files": entries,
+    }
+    exit_code = 0
+    if expected_sha256 is not None:
+        matched = aggregate == expected_sha256
+        report["expected_sha256"] = expected_sha256
+        report["matched"] = matched
+        exit_code = 0 if matched else 1
+    return exit_code, report
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     eval_parser = subparsers.add_parser("evaluate", help="Evaluate convergence gate state")
     eval_parser.add_argument("--state", required=True, type=Path, help="Path to round state JSON")
+
+    hash_parser = subparsers.add_parser(
+        "test-contract-hash",
+        help="Compute or verify deterministic SHA-256 digest over locked test-contract files",
+    )
+    hash_parser.add_argument("--root", required=True, type=Path, help="Workspace root directory")
+    hash_parser.add_argument(
+        "--files",
+        required=True,
+        nargs="+",
+        help="Relative paths (inside --root) of locked test-contract files",
+    )
+    hash_parser.add_argument(
+        "--expected",
+        type=str,
+        default=None,
+        help="Optional 64-hex lowercase SHA-256 digest to verify against",
+    )
 
     pre_parser = subparsers.add_parser("preflight", help="Check host disk, payload transport, and split triggers")
     pre_parser.add_argument("--path", required=True, type=Path, help="Workspace or host directory to check")
@@ -525,6 +804,8 @@ def main():
             raw_state = read_json(args.state.read_bytes())
             state = validate_state(raw_state)
             exit_code, report = evaluate_state(state)
+        elif args.command == "test-contract-hash":
+            exit_code, report = run_test_contract_hash(args)
         else:
             exit_code, report = run_preflight(args)
     except (OSError, ValueError, RecursionError) as error:
