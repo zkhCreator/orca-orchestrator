@@ -257,6 +257,7 @@ sequenceDiagram
   1. 当前官方 `agy` 已登录账号若在部署者授权列表中，且目标 Gemini 池的**所有适用窗口**（如 `5h` 与 `weekly`）剩余额度均 `> 0` → **优先沿用**。
   2. 否则按授权列表顺序选择下一个所有适用窗口均 `> 0` 的账号，并在实际启动器上下文重新核对账号与模型额度（`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`）。
   3. 若列表中所有授权账号均无可用额度 → 保留现场与未完成门禁，标记 `BLOCKED` 等待恢复。
+- **AGY ACP 传输与快照规范**（见 [AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)）：自管 `agy acp` 审查必须由驱动脚本直接通过子进程 stdio 管道拉起 `agy acp`（读取缓冲 `>= 16 MiB`，禁止 FIFO 或 shell 管道中转），`> 64 KB` 快照须拆分为有界顺序分页（每页 `<= 7–8 KB`、每轮一页、禁止并行工具调用）并同时核对精确页标记回执、`end_turn` 正式响应与协调方读取审计日志，使用同拓扑多页预检样本验证通道，并记录仅含 `phase`、`request_id` 等字段的脱敏帧元数据日志。
 - **OpenAI API 异常恢复优先级**（见 [OpenAI API 异常恢复](.agents/skills/orca-redblue/references/formal-review.md#openai-api-exception-recovery)）：
   1. 任务使用 OpenAI API 遇额度耗尽、限流、连接中断或服务错误时，先对账已有回执与远端状态，确认原尝试已结束或隔离。
   2. 默认切回**原生 Codex**，在同一 Run、同一 Task 下通过新 Dispatch 接续，严格保持原有模型与推理档位。
@@ -294,6 +295,7 @@ sequenceDiagram
 - 路由选择和本地风险检查。[风险分级](.agents/skills/orca-redblue/references/risk-routing.md)
 - 严重度分级门禁、增量复审、缺陷类别不变量测试、打回组优先与熔断机制。[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)
 - 正式 Gemini 审查的额度核对和任务重启。[AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)
+- `agy acp` 直连 stdio 传输、有界分页快照读取与帧元数据追踪。[AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)
 - 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.md)
 - 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)
 - 试跑与审查 Run 生成的临时项目盘点、隐藏与注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.md)

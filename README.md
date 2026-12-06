@@ -255,6 +255,7 @@ sequenceDiagram
   1. If the currently logged-in official `agy` account is in the deployer's authorized list and **every applicable window** (e.g., `5h` and `weekly`) for the target Gemini pool has remaining quota `> 0` → **reuse it first**.
   2. Otherwise, pick the next authorized account in list order whose applicable windows are all `> 0`, and re-verify identity and quota in the worker's actual launcher context (`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`).
   3. If no authorized account has available quota → preserve the candidate and open gate, and mark `BLOCKED`.
+- **AGY ACP Transport & Snapshot Rules** (see [AGY ACP Transport & Snapshot Delivery](.agents/skills/orca-redblue/references/agy-acp-transport.md)): Self-managed `agy acp` reviews must spawn `agy acp` directly over child-process stdio pipes (`>= 16 MiB` reader limit; never FIFO or shell-pipeline interposition), deliver `> 64 KB` snapshots as bounded sequential MCP pages (`<= 7–8 KB` per page, one page per turn, no parallel tool calls) verified by exact page markers, formal `end_turn` replies, and coordinator read-audit logs, verify transport via same-topology multi-page canaries, and log sanitized frame metadata (`phase` and `request_id`).
 - **OpenAI API Failover Order** (see [OpenAI API Exception Recovery](.agents/skills/orca-redblue/references/formal-review.md#openai-api-exception-recovery)):
   1. When an OpenAI API task hits quota exhaustion, rate limits, connection drops, or server errors, first reconcile existing receipts and remote state to confirm the previous attempt ended or is isolated.
   2. Default to switching back to **Native Codex** via a new Dispatch under the **same Run and Task**, keeping the exact required model and effort tier.
@@ -292,6 +293,7 @@ Verify each role's provider, model, and effort tier against your deployment and 
 - Route selection and local risk checks: [Risk Routing](.agents/skills/orca-redblue/references/risk-routing.md)
 - Severity gating, delta re-review, defect-class invariant testing, rejecting-group-first loop, and circuit breakers: [Convergence Control](.agents/skills/orca-redblue/references/convergence.md)
 - Quota checks and task restarts for formal Gemini review: [AGY Accounts & Task Restart](.agents/skills/orca-redblue/references/agy-accounts.md)
+- Direct stdio transport, bounded paged snapshot reads, and frame tracing for `agy acp`: [AGY ACP Transport & Snapshot Delivery](.agents/skills/orca-redblue/references/agy-acp-transport.md)
 - Finding verification, rework dispatch, and round-by-round archival: [Iteration History](.agents/skills/orca-redblue/references/iteration-history.md)
 - Same-candidate comparison of review configurations: [Route Evaluation](.agents/skills/orca-redblue/references/route-evaluation.md)
 - Inventory, hiding, and deregistration of temporary Orca review projects: [Project Cleanup](.agents/skills/orca-redblue/references/project-cleanup.md)
