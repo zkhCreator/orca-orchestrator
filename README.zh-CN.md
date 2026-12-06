@@ -298,5 +298,5 @@ sequenceDiagram
 - `agy acp` 直连 stdio 传输、有界分页快照读取与帧元数据追踪。[AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)
 - 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.md)
 - 在同一候选上对比审查配置。[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)
-- 试跑与审查 Run 生成的临时项目盘点、隐藏与注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.md)
+- 试跑与审查 Run 生成的临时项目盘点、残留终端与探针进程清理、隐藏及注销。[临时项目清理](.agents/skills/orca-redblue/references/project-cleanup.md)
 - 可选本机扩展（不包含在默认 Skill 中）：[Cockpit Tools AGY 选号辅助](extensions/agy-cockpit-accounts/SKILL.md)
