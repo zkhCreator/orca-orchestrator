@@ -18,7 +18,7 @@
 | 局部复核 | 有一个值得独立判断的具体风险 | Main 优先交给 AGY Orchestrator 只读复核，核实结论并完成交付。 |
 | 完整红蓝 | 用户或仓库要求完整签审，或关键方案需要独立审查 | 方案四方通过后才能实现，代码完成必要测试和四方签审后才能交付。 |
 
-新的完整红蓝 Run 默认由 **Sol `medium`** 担任 Main，负责派工、收回执与门禁推进，并按[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)执行防发散约束。建单前先核对范围拆分阈值（涉及 `>= 3` 个高风险子系统、补丁 `> 120 KB`、`> 15` 个文件或 `> 1,500` 改动行则建议拆分）。高风险模块在 Round 1 冻结前须通过缺陷类别不变量自测（走真实生产校验路径而非绕过校验的 mock），确认的 `P0`/`P1` 回归同步泛化为覆盖兄弟入口的参数化测试矩阵。未解决的复杂证据冲突或 `P1` 严重度争议交给同一 Run 内[独立的 `max` 会话](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication)裁决。首轮先并行派 Gemini 红、蓝方，再并行派 Astra 红、蓝方审阅全量冻结输入（补丁 `> 64 KB` 仅走只读快照与清单）；仅确认的 `P0`/`P1` 缺陷阻断放行（`P2`/`P3` 记为 Deferred Follow-ups）。第 2 轮起采用**增量复审**并由**打回组优先**收敛，收口前再由第一组对累计增量做一次最终确认；触发轮次或收敛熔断时暂停在**收敛决策门**交由用户裁决。
+新的完整红蓝 Run 默认由 **Sol `medium`** 担任 Main，负责派工、收回执与门禁推进，并按[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)执行防发散约束。建单前先运行 7 项风险分级检查（`check_review_risk.py`，依据 `high_dimensional_decision_logic` 与 `confirmed_rework_rounds` 确定性输出 `"profile": "invariant_driven" | "standard"`，`--legacy-v1` 仅用于恢复旧版 Run）与范围拆分阈值（涉及 `>= 3` 个高风险子系统、补丁 `> 120 KB`、`> 15` 个文件或 `> 1,500` 改动行则建议拆分）。进入 `invariant_driven` 模式时，方案须附紧凑的 `Orthogonal Invariant Spec`，实现阶段严格按方案声明的 `slice_id` 边界切片并在交付前完成跨切片集成验证；默认冻结极简契约骨架（如需新边界签名）后派发隔离的[契约测试作者](.agents/skills/orca-redblue/references/agents/test-author.md)产出真实路径测试并经 `check_convergence.py test-contract-hash` 哈希锁定（`locked_test_contract_sha256 == observed_test_contract_sha256`；私改测试阻断于 `test_contract_sha256_mismatch`，真实规则冲突走 `spec_test_dispute` → `hold_dispute` / `max_test_contract_disputes = 1`），每轮代码均须交付组合矩阵证据（`matrix_evidence_sha256`、`matrix_case_count >= 1`），第 2 轮起强制把受损不变量收口至共享实现并交付兄弟分支审计表（`sibling_audit_sha256`、`audited_sibling_branches`），由 `check_convergence.py` 通过 `hold_prerequisite` 机检门禁。未解决的复杂证据冲突、`P1` 严重度争议或 `spec_test_dispute` 均交给同一 Run 内[独立的 `max` 会话](.agents/skills/orca-redblue/references/formal-review.md#complex-adjudication)裁决。首轮先并行派 Gemini 红、蓝方，再并行派 Astra 红、蓝方审阅全量冻结输入（补丁 `> 64 KB` 仅走只读快照与清单）；仅确认的 `P0`/`P1` 缺陷阻断放行（`P2`/`P3` 记为 Deferred Follow-ups）。第 2 轮起采用**增量复审**并由**打回组优先**收敛，收口前再由第一组对累计增量做一次最终确认；触发轮次或收敛熔断时暂停在**收敛决策门**交由用户裁决（含 `max_test_contract_disputes = 1`）。
 
 ## 全链路 UML
 
@@ -36,11 +36,11 @@ flowchart TD
 
     EntryType -->|"原 Run 续跑"| Resume["用 run_id 对账 Task、Worker、已有回执及可选收敛覆盖授权"]
     Resume --> ResumeGate{"未完成门禁"}
-    ResumeGate -->|"方案门未完"| PlanReviewEntry
-    ResumeGate -->|"代码门未完"| CodeReviewEntry
-    ResumeGate -->|"仅待交付收尾"| Collect8
+    ResumeGate -->|"方案门未完"| PlanPrereq
+    ResumeGate -->|"代码门未完"| CodePrereq
+    ResumeGate -->|"仅待交付收尾"| CrossSlice
 
-    EntryType -->|"新开发需求"| RiskAssess["风险分级 · check_review_risk.py 与 6 项业务事实"]
+    EntryType -->|"新开发需求"| RiskAssess["风险分级 · check_review_risk.py 与 7 项业务事实"]
     RiskAssess --> RouteChoice{"选择执行路径"}
 
     RouteChoice -->|"直接实现"| DirectWork["当前 agent 按复杂度选 Sol medium / high / xhigh 修改并自测"]
@@ -58,8 +58,11 @@ flowchart TD
     RunCreate --> PlanGate
 
     subgraph PlanGate["方案阶段（Plan Gate）"]
-        PlanAuthor["方案作者 · Codex 审查模型 max 产出方案"] --> FreezePlan["Main 冻结方案 candidate_id 与隔离只读快照"]
-        FreezePlan --> PlanReviewEntry{"首轮全量或打回组优先增量？"}
+        PlanAuthor["方案作者 · Codex 审查模型 max 产出方案（invariant_driven 含正交不变量规范）"] --> FreezePlan["Main 冻结方案 candidate_id、invariant_spec_sha256 与隔离快照"]
+        FreezePlan --> PlanPrereq{"前置契约核验 · check_convergence.py"}
+        PlanPrereq -->|"缺 invariant_spec_sha256"| PlanHoldPrereq["暂停 · hold_prerequisite -> 补齐规范"]
+        PlanHoldPrereq --> FreezePlan
+        PlanPrereq -->|"就绪"| PlanReviewEntry{"首轮全量或打回组优先增量？"}
         PlanReviewEntry -->|"首轮或第一组打回"| PlanGroup1["第一组并行盲审 · Gemini 红方 & 蓝方 (agy)"]
         PlanReviewEntry -->|"第 2+ 轮第二组打回"| PlanGroup2["第二组并行盲审 · Astra 红方 & 蓝方 (Codex max)"]
         PlanGroup1 --> PlanG1Check{"第一组 P0/P1 门禁 · check_convergence.py"}
@@ -68,7 +71,7 @@ flowchart TD
         PlanG1Check -->|"冲突或 P1 争议"| PlanAdjudication["另开 max 会话裁决 · 暂停当前门禁"]
         PlanG1Check -->|"其他阻塞"| PlanBlocked(["保留现场与已核实回执 · BLOCKED"])
         PlanG1Recover --> PlanG1Wait(["阻断等待恢复"])
-        PlanG1Check -->|"确认 P0/P1"| PlanBreaker{"是否触发熔断器？"}
+        PlanG1Check -->|"确认 P0/P1 或升档 invariant_driven"| PlanBreaker{"是否触发熔断器？"}
         PlanG1Check -->|"0 P0/P1 · 记录 P2/P3"| PlanG1Done{"第二组是否也已满足？"}
         PlanG1Done -->|"否 · 进入第二组"| PlanGroup2
         PlanG1Done -->|"是 · 最终确认完成"| PlanApproved["锁定已批准方案 ID 并冻结范围"]
@@ -76,7 +79,7 @@ flowchart TD
         PlanG2Check -->|"缺证据"| PlanEvidence
         PlanG2Check -->|"冲突或 P1 争议"| PlanAdjudication
         PlanG2Check -->|"其他阻塞"| PlanBlocked
-        PlanG2Check -->|"确认 P0/P1"| PlanBreaker
+        PlanG2Check -->|"确认 P0/P1 或升档 invariant_driven"| PlanBreaker
         PlanBreaker -->|"触发（3 轮 / 同根 2 轮 / 非单调 / 2 次基建故障）"| PlanDecision(["暂停于收敛决策门 · 4 项人工裁决"])
         PlanBreaker -->|"预算内"| PlanRework["方案作者最小化定向返修并冻结增量包"]
         PlanRework --> FreezePlan
@@ -87,10 +90,21 @@ flowchart TD
 
     PlanApproved --> CodeGate
 
-    subgraph CodeGate["代码阶段（Code Gate）"]
-        CodeImpl["实现者 · Codex 实现模型 max 在子 worktree 开发、测试并按模块分组"] --> CodePreflight["风险复检与磁盘/载荷预检 · check_convergence.py preflight"]
-        CodePreflight --> FreezeCode["Main 冻结代码 ID、全量或增量包（> 64 KB 仅走快照清单）"]
-        FreezeCode --> CodeReviewEntry{"首轮全量或打回组优先增量？"}
+    subgraph CodeGate["代码阶段（Code Gate · 按方案 slice_id 对齐）"]
+        CodeBridge["契约测试作者 · Codex max 编写哈希锁定矩阵测试（需要时先冻结极简契约骨架）"] --> CodeLock["Main 经 check_convergence.py test-contract-hash 锁定 locked_test_contract_sha256"]
+        CodeLock --> CodeImpl["实现者 · Codex 实现模型 max 按 slice_id 实现并运行锁定矩阵测试"]
+        CodeImpl --> CodePreflight["风险复检与磁盘/载荷预检 · check_convergence.py preflight"]
+        CodePreflight --> FreezeCode["Main 冻结代码 ID、测试锁/矩阵/兄弟审计摘要与全量或增量包"]
+        FreezeCode --> CodeDispute{"存在未决 spec_test_dispute？ · check_convergence.py"}
+        CodeDispute -->|"争议超上限"| CodeDecision
+        CodeDispute -->|"未决争议 · hold_dispute"| CodeAdjudicateTest["复杂裁决 max 裁定 resolved_update_test / resolved_fix_code"]
+        CodeAdjudicateTest -->|"resolved_update_test"| CodeAuthorUpdate["契约测试作者仅修订争议断言，Main 重新锁定 SHA-256"]
+        CodeAuthorUpdate --> CodeImpl
+        CodeAdjudicateTest -->|"resolved_fix_code"| CodeImpl
+        CodeDispute -->|"无未决争议"| CodePrereq{"前置摘要核验 · check_convergence.py"}
+        CodePrereq -->|"缺项或测试锁不匹配 · hold_prerequisite"| CodeHoldPrereq["暂停 · hold_prerequisite -> 实现者 / 测试作者补齐证据"]
+        CodeHoldPrereq --> CodePreflight
+        CodePrereq -->|"就绪"| CodeReviewEntry{"首轮全量或打回组优先增量？"}
         CodeReviewEntry -->|"首轮或第一组打回"| CodeGroup1["第一组并行盲审 · Gemini 红方 & 蓝方 (agy)"]
         CodeReviewEntry -->|"第 2+ 轮第二组打回"| CodeGroup2["第二组并行盲审 · Astra 红方 & 蓝方 (Codex max)"]
         CodeGroup1 --> CodeG1Check{"第一组 P0/P1 门禁 · check_convergence.py"}
@@ -111,7 +125,7 @@ flowchart TD
         CodeBreaker -->|"触发（3 轮 / 同根 2 轮 / 非单调 / 2 次基建故障）"| CodeDecision(["暂停于收敛决策门 · 4 项人工裁决"])
         CodeBreaker -->|"预算内"| ScopeFrozen{"P0/P1 方案不可行或人工重置范围？"}
         ScopeFrozen -->|"是"| PlanRework
-        ScopeFrozen -->|"否 · 范围已冻结"| CodeRework["实现者最小化定向返修并重跑受影响测试"]
+        ScopeFrozen -->|"否 · 范围已冻结"| CodeRework["实现者收口兄弟分支、交付审计表并重跑组合矩阵"]
         CodeRework --> CodePreflight
         CodeG2Check -->|"0 P0/P1 · 记录 P2/P3"| CodeG2Done{"第一组是否已绑定最终 ID？"}
         CodeG2Done -->|"是 · 首轮通过"| CodeApproved
@@ -121,7 +135,8 @@ flowchart TD
     CodeApproved --> Delivery
 
     subgraph Delivery["交付与收尾（Delivery）"]
-        Collect8["核对方案 4 + 代码 4 份匹配签审、最终测试及 Deferred Follow-ups"] --> Publish["逐笔核对按模块提交 · publish_round.py 合入并推送业务分支"]
+        CrossSlice["运行跨切片集成验证门禁（切片 Run 必选）"] --> Collect8["核对方案 4 + 代码 4 份匹配签审、最终测试及 Deferred Follow-ups"]
+        Collect8 --> Publish["逐笔核对按模块提交 · publish_round.py 合入并推送业务分支"]
         Publish --> StopCmds["停止后台命令、worker-release 并清理过期中间快照"]
         StopCmds --> Notify["按 run_id 去重发送完成通知（无授权仅 Main 预览）"]
         Notify --> CleanTemp["按需清理不再复用的临时 Orca 项目"]
@@ -138,6 +153,7 @@ sequenceDiagram
     actor User as 用户
     participant Main as Orca Main (Sol medium)
     participant Author as 方案作者 / 实现者 (Codex max)
+    participant TestAuthor as 契约测试作者 (Codex max)
     participant GRed as Gemini 红方 (agy)
     participant GBlue as Gemini 蓝方 (agy)
     participant ARed as Astra 红方 (Codex max)
@@ -150,14 +166,14 @@ sequenceDiagram
     Main->>Main: 通过 orca orchestration run-create 创建边界受控的 Run
 
     rect rgba(59, 130, 246, 0.08)
-        Note over Main,ABlue: 方案阶段（首轮全量 · 第 2+ 轮增量且打回组优先）
-        Main->>Author: 派发方案任务 (审查模型 max)
-        Author-->>Main: 返回完整方案草稿
-        Main->>Main: 冻结方案 candidate_id 与只读盲审快照
+        Note over Main,ABlue: 方案阶段（首轮全量 · 第 2+ 轮增量且打回组优先 · invariant_driven 附正交规范）
+        Main->>Author: 派发方案任务 (审查模型 max · 需要时可升档 invariant_driven)
+        Author-->>Main: 返回方案草稿（含正交不变量规范与 slice_id DAG）
+        Main->>Main: 冻结方案 ID、核验 invariant_spec_sha256 (缺则 hold_prerequisite) 与快照
 
         par 第一组并行盲审（方案）
-            Main->>GRed: 快照 + Gemini 红方规范 (P0-P3 分级)
-            Main->>GBlue: 快照 + Gemini 蓝方规范 (P0-P3 分级)
+            Main->>GRed: 快照 + Gemini 红方规范 (P0-P3 + 轴/不变量审计)
+            Main->>GBlue: 快照 + Gemini 蓝方规范 (P0-P3 + 1:1 矩阵映射)
         end
         GRed-->>Main: 方案回执 (gemini-red · 阻断项 vs 建议项)
         GBlue-->>Main: 方案回执 (gemini-blue · 阻断项 vs 建议项)
@@ -167,8 +183,8 @@ sequenceDiagram
         else 未解决冲突或 P1 严重度争议
             Main->>Judge: 针对当前方案 ID 另开只读裁决任务
             Judge-->>Main: 返回裁决结论 (confirmed_blocking / downgraded_non_blocking / ruled_out / pending)
-        else 预算内确认 P0/P1 缺陷
-            Main->>Author: 最小化定向返修并冻结增量复审包
+        else 预算内确认 P0/P1 或红方升档 invariant_driven
+            Main->>Author: 最小化定向返修并同步正交规范，冻结增量包
         else 触发熔断器
             Main-->>User: 暂停于收敛决策门（4 项人工选项）
         else 第一组满足 P0/P1 门禁
@@ -178,15 +194,23 @@ sequenceDiagram
             end
             ARed-->>Main: 方案回执 (astra-red)
             ABlue-->>Main: 方案回执 (astra-blue)
-            Note over Main: 若第二组因 P0/P1 打回，第 2+ 轮优先重审第二组直至收敛，再由第一组做 1 次累计增量最终确认。锁定方案 ID 并冻结范围。
+            Note over Main: 若第二组因 P0/P1 打回或红方升档 invariant_driven，第 2+ 轮优先重审第二组直至收敛，再由第一组做 1 次累计增量最终确认。锁定方案 ID 并冻结范围。
         end
     end
 
     rect rgba(16, 185, 129, 0.08)
-        Note over Main,Repo: 代码与交付阶段（P0/P1 门禁 · > 64 KB 走快照清单 · 磁盘清理）
-        Main->>Author: 派发实现任务 (实现模型 max · 隔离 child worktree)
-        Author-->>Main: 交回按模块分组的代码改动与测试证据
-        Main->>Main: 代码风险复检、磁盘/载荷预检并冻结代码 ID（> 64 KB 用清单）
+        Note over Main,Repo: 代码与交付阶段（按 slice_id 实现 · R1+ 锁定契约测试 · R2+ 兄弟审计 · 跨切片门禁）
+        Main->>Author: 若引入新边界签名，先冻结极简契约骨架
+        Main->>TestAuthor: 派发隔离契约测试作者 (审查模型 max · 按 slice_id 划分)
+        TestAuthor-->>Main: 交回真实路径矩阵测试文件与红灯基线证据
+        Main->>Main: 运行 check_convergence.py test-contract-hash 锁定 locked_test_contract_sha256
+        Main->>Author: 按 slice_id 派发实现任务 (实现模型 max · 隔离 child worktree)
+        Author-->>Main: 交回切片提交、matrix_evidence_sha256 与 observed_test_contract_sha256 (或发起 spec_test_dispute)
+        opt 存在未决 spec_test_dispute (hold_dispute · max_test_contract_disputes = 1)
+            Main->>Judge: 派发只读裁决核对锁定测试与冻结方案
+            Judge-->>Main: 返回裁决 (resolved_update_test 由测试作者重锁 | resolved_fix_code 由实现者修复)
+        end
+        Main->>Main: 代码风险复检、预检与 check_convergence.py 门禁（缺项或不匹配则 hold_prerequisite）
 
         alt 首轮或第一组打回
             par 第一组并行盲审（代码）
@@ -214,11 +238,11 @@ sequenceDiagram
         end
 
         alt 预算内确认 P0/P1 缺陷（范围冻结）
-            Main->>Author: 最小化定向返修代码（仅 P0/P1 方案不可行才退回方案门）
+            Main->>Author: 附 Invariant ID 与轴清单派发返修 -> 收口兄弟分支、交审计表并重跑矩阵
         else 触发熔断器（3 轮 / 同根 2 轮 / 非单调 / 2 次基建故障）
             Main-->>User: 暂停于收敛决策门（补一轮 / 豁免 / 拆分 / 中止）
         else 四方在最终代码 ID 上均满足 P0/P1 门禁
-            Main->>Main: 核对方案 4 + 代码 4 份匹配签审、最终测试及 Deferred Follow-ups
+            Main->>Main: 运行跨切片集成门禁（切片 Run 必选）并对账方案 4 + 代码 4 份签审
             Main->>Repo: 逐笔核对按模块提交并经 publish_round.py 合入推送
             Main->>Main: 停止后台命令、worker-release 并清理过期中间快照
             Main->>Repo: 按 run_id 去重发送授权完成通知（或仅 Main 预览）
@@ -232,7 +256,7 @@ sequenceDiagram
 ### 全局优先级（从高到低）
 
 1. **P1 · 既有 Run 约定与用户 / 仓库显式指定**：续跑原 Run 时严格沿用该 Run 建单时锁定的角色、顺序、provider、模型与推理档位，不得中途私自降档或改路由。新需求若用户或目标仓库规则明确指定了流程、reviewer 或模型路由，优先遵守指定要求。
-2. **P2 · 风险分级与失败保守升档**：派工前（`plan`）与冻结代码时（`code`）均须核对 6 项业务风险事实并运行 `check_review_risk.py`。命中任一敏感信号、同问题实测返修达 2 轮、资料缺失/未知，或脚本返回退出码 `2` 时，一律按 `elevated` 处理（只升不降）。
+2. **P2 · 风险分级与失败保守升档**：派工前（`plan`）与冻结代码时（`code`）均须核对 7 项业务风险事实（含 `high_dimensional_decision_logic`；`--legacy-v1` 仅用于恢复旧版 Run）并运行 `check_review_risk.py`。命中任一敏感信号、同问题实测返修达 2 轮、资料缺失/未知，或脚本返回退出码 `2` 时，一律按 `elevated` 处理（只升不降——在 v2 下，`high_dimensional_decision_logic` 缺失/未知、实测返修达 2 轮或脚本返回退出码 `2` 时同时默认进入 `invariant_driven`）；`Plan Author`（首轮冻结前）或 `Plan Red`（锁定方案门禁并冻结范围前）也可将 `profile` 由 `standard` 单向升档为 `invariant_driven`。
 3. **P3 · 按执行路径与角色的基线优先级**：遵循下表定义的默认模型、档位与降级顺序。
 4. **P4 · 路由硬核验与禁止静默替换**：派工前静态核对（`codex debug models --bundled`、`agy models`、API 目录、非敏感配置）与实际请求回执须与预期路由一致（会话标题、模型自述及 `--model` 入参均不足以作证）。出现不符或无法核实时，受影响门禁标记为 `BLOCKED`，**禁止静默跨模型或跨模型族替换**。
 5. **P5 · 评审降档或减席先做离线盲测**。在[路由盲测](.agents/skills/orca-redblue/references/route-evaluation.md)中用同候选数据验证质量后，新 Run 才能采用调整后的评审配置。
@@ -248,7 +272,8 @@ sequenceDiagram
 | 完整红蓝 · 复杂裁决 | 原生 Codex · `<审查模型>` · `max` | 遇到未解决的具体证据问题，另开只读会话核查并回报。 |
 | 完整红蓝 · 第一组（Gemini 红 / 蓝） | Google 官方 `agy` → 授权账号下实际可用的 **Gemini**（两位并行盲审） | 必须先取得两份绑定同 `candidate_id` 的 `PASS` 才放行第二组；遇限额仅按 AGY 选号规则换号重试，禁止静默切至非 Gemini 模型。 |
 | 完整红蓝 · 第二组（Astra 红 / 蓝） | 原生 Codex · 部署指定的 **Astra** 型号 · `max` | 仅在第一组双 `PASS` 后启动，独立复核冻结原始材料，不读第一组报告。 |
-| 完整红蓝 · 实现与代码返修 | 原生 Codex · `<实现模型>` · `max` | 仅消费已批准方案 ID；实现者不得签审自己的代码。 |
+| 完整红蓝 · 契约测试作者 | 原生 Codex · `<审查模型>` · `max` | `invariant_driven` 默认启用；与实现者完全隔离，将冻结的 `Orthogonal Invariant Spec` 与契约骨架转化为哈希锁定的真实路径测试（`locked_test_contract_sha256`）。 |
+| 完整红蓝 · 实现与代码返修 | 原生 Codex · `<实现模型>` · `max` | 仅消费已批准方案 ID（`invariant_driven` 下须通过未篡改的锁定契约测试）；实现者不得签审自己的代码。 |
 | 简单执行（机械子任务） | 1. **确定性本地脚本优先**（`check_review_risk.py`、`check_convergence.py`、`check_acceptance.py`、`agy_quota.py`、`publish_round.py`、`cleanup_projects.py`）<br>2. **限定文本理解** → 部署可用 `Sol low`（有工具分流时常规摘要才用 `Sol medium`）<br>3. **授权 API 执行** → 部署选定的 OpenAI API provider 与实际模型选择器 | 优先不消耗 LLM；API 通道异常时按下方故障恢复顺序回退原生 Codex。 |
 
 ### AGY 账号选择与 OpenAI API 异常回退优先级
@@ -280,6 +305,7 @@ sequenceDiagram
 | [Orca Main](.agents/skills/orca-redblue/references/agents/main.md) | 收到开发需求或续跑交接 | 派工、回执核对、门禁决定和交付记录。 |
 | [复杂裁决](.agents/skills/orca-redblue/references/agents/adjudicator.md) | 正式 Run 中需要解决影响验收的疑难证据问题 | 对应候选和疑点的裁决、原始证据及待验证条件。 |
 | [方案作者](.agents/skills/orca-redblue/references/agents/planner.md) | 完整红蓝的方案阶段与方案返修 | 可冻结、可验收的方案。 |
+| [契约测试作者](.agents/skills/orca-redblue/references/agents/test-author.md) | `invariant_driven` 下方案门锁定后（及契约骨架冻结后） | 经 `locked_test_contract_sha256` 锁定的隔离真实路径组合验收测试及红灯基线证据。 |
 | [实现者](.agents/skills/orca-redblue/references/agents/implementer.md) | 方案签审通过后与代码返修 | 改动、模块分组和对应的验证结果。 |
 | [局部复核 reviewer](.agents/skills/orca-redblue/references/agents/local-reviewer.md) | 一个具体风险需要独立判断 | 针对该问题的可核实发现。 |
 | [Gemini 红方](.agents/skills/orca-redblue/references/agents/gemini-red.md) | 方案或代码候选进入第一组签审 | 反例、失效路径、回归及带证据的结论。 |
@@ -293,7 +319,7 @@ sequenceDiagram
 ## 参考（以下 Skill 规范以英文单一版本维护）
 
 - 路由选择和本地风险检查。[风险分级](.agents/skills/orca-redblue/references/risk-routing.md)
-- 严重度分级门禁、增量复审、缺陷类别不变量测试、打回组优先与熔断机制。[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)
+- 严重度分级门禁、正交不变量驱动收敛、契约切片对齐、增量复审、打回组优先与 `hold_prerequisite`/熔断机制。[收敛控制与放行门禁](.agents/skills/orca-redblue/references/convergence.md)（架构设计与实战重构示例：[v2 正交不变量收敛方案](docs/iterations/orca-redblue/v2-orthogonal-invariant-convergence.md)）
 - 正式 Gemini 审查的额度核对和任务重启。[AGY 选号与任务重启](.agents/skills/orca-redblue/references/agy-accounts.md)
 - `agy acp` 直连 stdio 传输、有界分页快照读取与帧元数据追踪。[AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)
 - 缺陷核实、返修派工与逐轮归档。[迭代记录](.agents/skills/orca-redblue/references/iteration-history.md)
