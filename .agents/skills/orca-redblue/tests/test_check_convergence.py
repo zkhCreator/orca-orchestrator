@@ -2528,6 +2528,186 @@ class ConvergenceCLITests(unittest.TestCase):
         esc_proc = self.run_preflight("--path", str(self.scratch), "--snapshot-dir", str(esc_snap), "--min-free-mib", "1")
         self.assertEqual(esc_proc.returncode, 2)
 
+    def test_scoped_lite_and_single_source_decision_contract(self):
+        import hashlib
+
+        spec_sha = "1" * 64
+        matrix_sha = "3" * 64
+        audit_sha = "4" * 64
+        lock_sha = "5" * 64
+        bad_sha = "6" * 64
+
+        factored_contract = {
+            "contract_id": "scoped-lite-factored",
+            "contract_version": "1.0.0",
+            "frozen": True,
+            "requirements": [
+                {"id": "REQ-1", "source": "spec:1", "authority": "user", "text": "Gate rule."}
+            ],
+            "tables": [
+                {
+                    "id": "loader",
+                    "axes": [{"id": "state", "values": ["idle", "done"]}],
+                    "rules": [
+                        {
+                            "id": "L-IDLE",
+                            "requirement_refs": ["REQ-1"],
+                            "when": {"state": "idle"},
+                            "expected": {"status": "DEFINED", "value": "wait"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:1"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "MEDIUM",
+                            "verification": {"status": "PASS", "test_refs": ["LoaderTests::testIdle"]},
+                        },
+                        {
+                            "id": "L-DONE",
+                            "requirement_refs": ["REQ-1"],
+                            "when": {"state": "done"},
+                            "expected": {"status": "DEFINED", "value": "unlock"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:1"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "MEDIUM",
+                            "verification": {"status": "PASS", "test_refs": ["LoaderTests::testDone"]},
+                        },
+                    ],
+                }
+            ],
+            "verification_plan": [
+                {"id": "VP-1", "targets": ["L-IDLE", "L-DONE"], "mode": "automated", "test_refs": ["LoaderTests"]}
+            ],
+        }
+        contract_sha = hashlib.sha256(json.dumps(factored_contract).encode("utf-8")).hexdigest()
+
+        def dc_receipt(role, cid):
+            return {
+                **receipt(role, cid),
+                "contract_version": "1.0.0",
+                "contract_sha256": contract_sha,
+            }
+
+        # 1. scoped_lite passes Code R1 without locked_test_contract_sha256 / observed_test_contract_sha256 / bound SHA
+        r1_lite = {
+            "stage": "code",
+            "candidate_id": "cand-1",
+            "round": 1,
+            "invariant_driven": True,
+            "invariant_spec_sha256": spec_sha,
+            "test_contract_lock_mode": "scoped_lite",
+            "matrix_evidence_sha256": matrix_sha,
+            "matrix_case_count": 48,
+            "receipts": [
+                receipt("gemini-red", "cand-1"),
+                receipt("gemini-blue", "cand-1"),
+                receipt("astra-red", "cand-1"),
+                receipt("astra-blue", "cand-1"),
+            ],
+        }
+        r1_rep = self.eval_json(r1_lite, expected_exit=0)
+        self.assertEqual(r1_rep["action"], "advance_gate")
+        self.assertEqual(r1_rep["verified_prerequisites"]["test_contract_lock_mode"], "scoped_lite")
+        self.assertNotIn("locked_test_contract_sha256", r1_rep["verified_prerequisites"])
+
+        # Missing matrix evidence still holds in scoped_lite
+        r1_no_matrix = dict(r1_lite)
+        del r1_no_matrix["matrix_evidence_sha256"]
+        r1_nm_rep = self.eval_json(r1_no_matrix, expected_exit=1)
+        self.assertEqual(r1_nm_rep["action"], "hold_prerequisite")
+        self.assertEqual(r1_nm_rep["missing_prerequisites"], ["matrix_evidence_sha256"])
+
+        # Code R2 still requires sibling_audit_sha256 and audited_sibling_branches in scoped_lite
+        r2_lite_missing = {
+            **r1_lite,
+            "round": 2,
+            "receipts": [
+                receipt("gemini-red", "cand-2"),
+                receipt("gemini-blue", "cand-2"),
+                receipt("astra-red", "cand-2"),
+                receipt("astra-blue", "cand-2"),
+            ],
+            "candidate_id": "cand-2",
+        }
+        r2_miss_rep = self.eval_json(r2_lite_missing, expected_exit=1)
+        self.assertEqual(r2_miss_rep["action"], "hold_prerequisite")
+        self.assertCountEqual(
+            r2_miss_rep["missing_prerequisites"],
+            ["sibling_audit_sha256", "audited_sibling_branches"],
+        )
+
+        r2_lite_ok = {
+            **r2_lite_missing,
+            "sibling_audit_sha256": audit_sha,
+            "audited_sibling_branches": ["idle", "done"],
+        }
+        r2_ok_rep = self.eval_json(r2_lite_ok, expected_exit=0)
+        self.assertEqual(r2_ok_rep["action"], "advance_gate")
+
+        # If locked_test_contract_sha256 IS supplied under scoped_lite, mismatch is still caught
+        r1_lite_tamper = {
+            **r1_lite,
+            "locked_test_contract_sha256": lock_sha,
+            "observed_test_contract_sha256": bad_sha,
+        }
+        tamper_rep = self.eval_json(r1_lite_tamper, expected_exit=1)
+        self.assertEqual(tamper_rep["missing_prerequisites"], ["test_contract_sha256_mismatch"])
+
+        r1_lite_locked = {
+            **r1_lite,
+            "locked_test_contract_sha256": lock_sha,
+            "observed_test_contract_sha256": lock_sha,
+        }
+        locked_rep = self.eval_json(r1_lite_locked, expected_exit=0)
+        self.assertEqual(locked_rep["verified_prerequisites"]["locked_test_contract_sha256"], lock_sha)
+
+        # 2. Single-source Decision Contract satisfies invariant_spec_sha256 without separate invariant-spec.md
+        no_spec_no_dc = {
+            "stage": "plan",
+            "candidate_id": "plan-1",
+            "round": 1,
+            "invariant_driven": True,
+            "receipts": [],
+        }
+        no_spec_rep = self.eval_json(no_spec_no_dc, expected_exit=1)
+        self.assertEqual(no_spec_rep["action"], "hold_prerequisite")
+        self.assertEqual(no_spec_rep["missing_prerequisites"], ["invariant_spec_sha256"])
+
+        plan_single_src = {
+            "stage": "plan",
+            "candidate_id": "plan-1",
+            "round": 1,
+            "invariant_driven": True,
+            "receipts": [
+                dc_receipt("gemini-red", "plan-1"),
+                dc_receipt("gemini-blue", "plan-1"),
+                dc_receipt("astra-red", "plan-1"),
+                dc_receipt("astra-blue", "plan-1"),
+            ],
+        }
+        plan_ss_rep = self.eval_json(plan_single_src, expected_exit=0, decision_contract=factored_contract)
+        self.assertEqual(plan_ss_rep["action"], "advance_gate")
+        self.assertEqual(plan_ss_rep["verified_prerequisites"]["spec_source"], "decision_contract")
+        self.assertEqual(plan_ss_rep["verified_prerequisites"]["decision_contract_sha256"], contract_sha)
+        self.assertEqual(plan_ss_rep["decision_contract"]["metrics"]["table_count"], 1)
+
+        code_single_src = {
+            "stage": "code",
+            "candidate_id": "cand-1",
+            "round": 1,
+            "invariant_driven": True,
+            "test_contract_lock_mode": "scoped_lite",
+            "matrix_evidence_sha256": matrix_sha,
+            "matrix_case_count": 48,
+            "receipts": [
+                dc_receipt("gemini-red", "cand-1"),
+                dc_receipt("gemini-blue", "cand-1"),
+                dc_receipt("astra-red", "cand-1"),
+                dc_receipt("astra-blue", "cand-1"),
+            ],
+        }
+        code_ss_rep = self.eval_json(code_single_src, expected_exit=0, decision_contract=factored_contract)
+        self.assertEqual(code_ss_rep["action"], "advance_gate")
+        self.assertEqual(code_ss_rep["verified_prerequisites"]["spec_source"], "decision_contract")
+        self.assertEqual(code_ss_rep["verified_prerequisites"]["decision_contract_sha256"], contract_sha)
+
 
 if __name__ == "__main__":
     unittest.main()

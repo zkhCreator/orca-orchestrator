@@ -222,6 +222,66 @@ class ReviewRiskCLITests(unittest.TestCase):
                 self.assertEqual(comment_report["risk"], "standard")
                 self.assertEqual(comment_report["triggers"], [])
 
+    def test_governance_tiers_l1_l2_l3(self):
+        # L1_standard: standard facts and elevated non-high-dimensional facts
+        std = self.report(VERIFIED_STANDARD)
+        self.assertEqual(std["governance_tier"], "L1_standard")
+        self.assertEqual(std["recommended_test_contract_lock_mode"], "none")
+        self.assertEqual(std["recommended_decision_contract_mode"], "none")
+
+        elev_std = self.report(dict(VERIFIED_STANDARD, access_or_privacy=True, high_dimensional_decision_logic=False))
+        self.assertEqual(elev_std["risk"], "elevated")
+        self.assertEqual(elev_std["profile"], "standard")
+        self.assertEqual(elev_std["governance_tier"], "L1_standard")
+
+        # L2_scoped_invariant: reversible high-dimensional logic / state machine (< 2 reworks, no irreversible risk)
+        for l2_facts, patch in (
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True), None),
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, async_state_or_retry=True, material_review_conflict=True, confirmed_rework_rounds=1), None),
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=None), None),
+            (
+                dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, async_state_or_retry=True),
+                edit("Features/Loader.swift", "run()", "try Task.checkCancellation()"),
+            ),
+        ):
+            with self.subTest(l2_facts=l2_facts, has_patch=patch is not None):
+                rep = self.report(l2_facts, patch=patch)
+                self.assertEqual(rep["profile"], "invariant_driven")
+                self.assertEqual(rep["governance_tier"], "L2_scoped_invariant")
+                self.assertEqual(rep["recommended_test_contract_lock_mode"], "scoped_lite")
+                self.assertEqual(rep["recommended_decision_contract_mode"], "optional")
+
+        # L3_full_contract: irreversible risk field, >=2 reworks, unknown rounds, or irreversible patch signal
+        l3_cases = [
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, access_or_privacy=True), None),
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, stored_data_or_compatibility=None), None),
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, public_contract_or_external_effect=True), None),
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, confirmed_rework_rounds=2), None),
+            (dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True, confirmed_rework_rounds=None), None),
+            (
+                dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True),
+                edit("Persistence/StateRepo.swift", "v1", "v2"),
+            ),
+            (
+                dict(VERIFIED_STANDARD, high_dimensional_decision_logic=True),
+                edit("App/Routes.py", '@router.get("/a")', '@router.get("/b")'),
+            ),
+        ]
+        for l3_facts, patch in l3_cases:
+            with self.subTest(l3_facts=l3_facts, has_patch=patch is not None):
+                rep = self.report(l3_facts, patch=patch)
+                self.assertEqual(rep["profile"], "invariant_driven")
+                self.assertEqual(rep["governance_tier"], "L3_full_contract")
+                self.assertEqual(rep["recommended_test_contract_lock_mode"], "enforced")
+                self.assertEqual(rep["recommended_decision_contract_mode"], "enforced")
+
+        # Legacy v1 keeps L1_standard unless confirmed_rework_rounds >= 2 triggers L3_full_contract
+        v1_std = self.report(LEGACY_V1_STANDARD, legacy_v1=True)
+        self.assertEqual(v1_std["governance_tier"], "L1_standard")
+        v1_rework = self.report(dict(LEGACY_V1_STANDARD, confirmed_rework_rounds=2), legacy_v1=True)
+        self.assertEqual(v1_rework["governance_tier"], "L3_full_contract")
+        self.assertEqual(v1_rework["recommended_test_contract_lock_mode"], "enforced")
+
 
 if __name__ == "__main__":
     unittest.main()

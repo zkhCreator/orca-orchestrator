@@ -75,7 +75,7 @@ STATE_OPTIONAL = frozenset({
     "test_contract_bound_decision_sha256",
     "rule_verification_evidence",
 })
-TEST_CONTRACT_LOCK_MODES = frozenset({"enforced", "legacy_v2_lite"})
+TEST_CONTRACT_LOCK_MODES = frozenset({"enforced", "scoped_lite", "legacy_v2_lite"})
 DISPUTE_STATUSES = frozenset({"open", "resolved_update_test", "resolved_fix_code"})
 DECISION_CONTRACT_MODES = frozenset({"enforced", "optional"})
 DECISION_CONTRACT_CHECK_STATUSES = frozenset({
@@ -566,7 +566,7 @@ def validate_state(raw_state, *, live_contract_report=None):
     else:
         test_contract_lock_mode = "enforced"
     if test_contract_lock_mode not in TEST_CONTRACT_LOCK_MODES:
-        raise ValueError("test_contract_lock_mode must be 'enforced' or 'legacy_v2_lite'")
+        raise ValueError("test_contract_lock_mode must be 'enforced', 'scoped_lite', or 'legacy_v2_lite'")
 
     locked_test_contract_sha256 = raw_state.get("locked_test_contract_sha256")
     if locked_test_contract_sha256 is not None:
@@ -863,22 +863,30 @@ def validate_state(raw_state, *, live_contract_report=None):
     }
 
 
-def missing_invariant_prerequisites(state):
+def missing_invariant_prerequisites(state, *, verified_dc=None):
     if not state["invariant_driven"]:
         return []
     missing = []
-    if state["invariant_spec_sha256"] is None:
+    has_dc_spec = bool(verified_dc and verified_dc.get("decision_contract_sha256"))
+    if state["invariant_spec_sha256"] is None and not has_dc_spec:
         missing.append("invariant_spec_sha256")
     if state["stage"] == "code":
-        if state["test_contract_lock_mode"] == "enforced":
-            locked = state["locked_test_contract_sha256"]
-            observed = state["observed_test_contract_sha256"]
+        lock_mode = state["test_contract_lock_mode"]
+        locked = state["locked_test_contract_sha256"]
+        observed = state["observed_test_contract_sha256"]
+        if lock_mode == "enforced":
             if locked is None:
                 missing.append("locked_test_contract_sha256")
             if observed is None:
                 missing.append("observed_test_contract_sha256")
             elif locked is not None and observed != locked:
                 missing.append("test_contract_sha256_mismatch")
+        elif lock_mode == "scoped_lite":
+            if locked is not None:
+                if observed is None:
+                    missing.append("observed_test_contract_sha256")
+                elif observed != locked:
+                    missing.append("test_contract_sha256_mismatch")
         if state["matrix_evidence_sha256"] is None:
             missing.append("matrix_evidence_sha256")
         if state["matrix_case_count"] is None or state["matrix_case_count"] < 1:
@@ -1213,7 +1221,7 @@ def evaluate_state(state, live_contract_report=None):
     if state["slice_id"] is not None:
         report["slice_id"] = state["slice_id"]
     if live_contract_report is not None:
-        report["decision_contract"] = {
+        dc_summary = {
             "contract_id": live_contract_report["contract_id"],
             "contract_version": live_contract_report["contract_version"],
             "frozen": live_contract_report["frozen"],
@@ -1223,6 +1231,9 @@ def evaluate_state(state, live_contract_report=None):
             "gates": live_contract_report["gates"],
             "metrics": live_contract_report["metrics"],
         }
+        if live_contract_report.get("warnings"):
+            dc_summary["warnings"] = live_contract_report["warnings"]
+        report["decision_contract"] = dc_summary
 
     if state["consecutive_infra_failures"] >= state["max_consecutive_infra_failures"]:
         report.update(
@@ -1300,7 +1311,10 @@ def evaluate_state(state, live_contract_report=None):
             return 1, report
         report["verified_decision_contract"] = verified_dc
 
-    missing_prereqs = missing_invariant_prerequisites(state)
+    missing_prereqs = missing_invariant_prerequisites(
+        state,
+        verified_dc=report.get("verified_decision_contract"),
+    )
     if missing_prereqs:
         report.update(
             action="hold_prerequisite",
@@ -1309,10 +1323,20 @@ def evaluate_state(state, live_contract_report=None):
         return 1, report
 
     if state["invariant_driven"]:
-        verified = {"invariant_spec_sha256": state["invariant_spec_sha256"]}
+        verified = {}
+        if state["invariant_spec_sha256"] is not None:
+            verified["invariant_spec_sha256"] = state["invariant_spec_sha256"]
+        else:
+            verified["spec_source"] = "decision_contract"
+            verified["decision_contract_sha256"] = report["verified_decision_contract"][
+                "decision_contract_sha256"
+            ]
         if state["stage"] == "code":
             verified["test_contract_lock_mode"] = state["test_contract_lock_mode"]
-            if state["test_contract_lock_mode"] == "enforced":
+            if state["test_contract_lock_mode"] == "enforced" or (
+                state["test_contract_lock_mode"] == "scoped_lite"
+                and state["locked_test_contract_sha256"] is not None
+            ):
                 verified["locked_test_contract_sha256"] = state["locked_test_contract_sha256"]
                 verified["observed_test_contract_sha256"] = state["observed_test_contract_sha256"]
             verified["matrix_evidence_sha256"] = state["matrix_evidence_sha256"]

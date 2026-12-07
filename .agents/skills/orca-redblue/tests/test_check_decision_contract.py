@@ -1613,6 +1613,384 @@ class DecisionContractCLITests(unittest.TestCase):
                 scoped_rep = json.loads(self.check_contract(c_scoped_low, name="scoped_low_conf.json").stdout)
                 self.assertEqual(scoped_rep["metrics"]["unauthorized_high_risk_count"], 0)
 
+    def test_factored_tables_gates_pinpoint_render_diff_and_acceptance(self):
+        accept_script = SCRIPT.parent / "check_acceptance.py"
+        factored = {
+            "contract_id": "factored-recap-contract",
+            "contract_version": "1.0.0",
+            "frozen": True,
+            "requirements": [
+                {
+                    "id": "REQ-TIMING",
+                    "source": "spec:timing",
+                    "authority": "user",
+                    "text": "Compute timing slot.",
+                },
+                {
+                    "id": "REQ-VENUE",
+                    "source": "spec:venue",
+                    "authority": "user",
+                    "text": "Compute venue slot.",
+                },
+            ],
+            "tables": [
+                {
+                    "id": "timing",
+                    "name": "Timing Gate",
+                    "description": "Morning/night ratio vs sleep nights",
+                    "axes": [
+                        {"id": "mode", "values": ["none", "qualify"]},
+                        {"id": "nights", "values": ["below60", "at60plus"]},
+                    ],
+                    "rules": [
+                        {
+                            "id": "T-NONE",
+                            "requirement_refs": ["REQ-TIMING"],
+                            "when": {"mode": "none", "nights": "below60"},
+                            "expected": {"status": "DEFINED", "value": "insufficientData"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["TimingTests::testNone"]},
+                        },
+                        {
+                            "id": "T-SLEEP",
+                            "requirement_refs": ["REQ-TIMING"],
+                            "when": {"mode": "none", "nights": "at60plus"},
+                            "expected": {"status": "DEFINED", "value": "sleepOnly"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["TimingTests::testSleep"]},
+                        },
+                        {
+                            "id": "T-WORK",
+                            "requirement_refs": ["REQ-TIMING"],
+                            "when": {"mode": "qualify", "nights": "below60"},
+                            "expected": {"status": "DEFINED", "value": "workoutOnly"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["TimingTests::testWork"]},
+                        },
+                        {
+                            "id": "T-BOTH",
+                            "requirement_refs": ["REQ-TIMING"],
+                            "when": {"mode": "qualify", "nights": "at60plus"},
+                            "expected": {"status": "DEFINED", "value": "combined"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["TimingTests::testBoth"]},
+                        },
+                    ],
+                    "invariants": [
+                        {
+                            "id": "INV-TIMING-QUAL",
+                            "requirement_refs": ["REQ-TIMING"],
+                            "description": "Qualified nights cannot return insufficientData.",
+                            "scope": {"nights": "at60plus"},
+                            "assert_expected": {"op": "not_equals", "value": "insufficientData"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["TimingTests::testInv"]},
+                        }
+                    ],
+                },
+                {
+                    "id": "venue",
+                    "name": "Venue Gate",
+                    "axes": [
+                        {"id": "mode", "values": ["none", "qualify"]},
+                        {"id": "year", "values": [2025, 2026]},
+                    ],
+                    "rules": [
+                        {
+                            "id": "V-NONE",
+                            "requirement_refs": ["REQ-VENUE"],
+                            "when": {"mode": "none", "year": [2025, 2026]},
+                            "expected": {"status": "DEFINED", "value": "insufficientData"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:venue"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["VenueTests::testNone"]},
+                        },
+                        {
+                            "id": "V-QUAL",
+                            "requirement_refs": ["REQ-VENUE"],
+                            "when": {"mode": "qualify", "year": [2025, 2026]},
+                            "expected": {"status": "DEFINED", "value": "knownEnvironment"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:venue"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["VenueTests::testQual"]},
+                        },
+                    ],
+                    "metamorphic_relations": [
+                        {
+                            "id": "MR-VENUE-SYM",
+                            "requirement_refs": ["REQ-VENUE"],
+                            "description": "Venue projection is year-symmetric.",
+                            "transform": {"axis": "year", "from": 2025, "to": 2026},
+                            "relation": "equal_expected",
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:venue"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "HIGH",
+                            "verification": {"status": "PASS", "test_refs": ["VenueTests::testSym"]},
+                        }
+                    ],
+                },
+            ],
+            "invariants": [
+                {
+                    "id": "INV-CROSS-ORDER",
+                    "requirement_refs": ["REQ-TIMING", "REQ-VENUE"],
+                    "description": "Slots keep fixed order [timing, venue].",
+                    "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+                    "decision": {"status": "CONFIRMED", "authority": "user"},
+                    "risk": "HIGH",
+                    "verification": {"status": "PASS", "test_refs": ["CrossTests::testOrder"]},
+                }
+            ],
+            "verification_plan": [
+                {
+                    "id": "VP-ALL",
+                    "targets": [
+                        "T-NONE", "T-SLEEP", "T-WORK", "T-BOTH", "INV-TIMING-QUAL",
+                        "V-NONE", "V-QUAL", "MR-VENUE-SYM", "INV-CROSS-ORDER",
+                    ],
+                    "mode": "automated",
+                    "test_refs": ["AllTests"],
+                }
+            ],
+        }
+        proc = self.check_contract(factored, "--require-frozen", name="factored_ok.json")
+        self.assertEqual(proc.returncode, 0, proc.stderr or proc.stdout)
+        rep = json.loads(proc.stdout)
+        self.assertEqual(rep["gates"], {"G0": "PASS", "G1": "PASS", "G2": "PASS", "G4": "PASS"})
+        self.assertEqual(rep["metrics"]["table_count"], 2)
+        self.assertEqual(rep["metrics"]["total_domain_size"], 8)
+        self.assertEqual(rep["metrics"]["legal_domain_size"], 8)
+        self.assertEqual(rep["metrics"]["exclusion_ratio"], 0.0)
+        self.assertEqual([t["table_id"] for t in rep["g2_findings"]["tables"]], ["timing", "venue"])
+        self.assertFalse(any("complexity_warning" in w for w in rep["warnings"]))
+
+        # render-md emits per-table sections and cross-table invariants
+        md_proc = self.run_cli("render-md", "--contract", str(self.scratch / "factored_ok.json"))
+        self.assertEqual(md_proc.returncode, 0, md_proc.stderr)
+        self.assertIn("- **Tables**: 2", md_proc.stdout)
+        self.assertIn("- **Complexity**:", md_proc.stdout)
+        self.assertIn("## Table: `timing` (Timing Gate)", md_proc.stdout)
+        self.assertIn("## Table: `venue` (Venue Gate)", md_proc.stdout)
+        self.assertIn("## Cross-Table Invariants", md_proc.stdout)
+
+        # Pinpoint uncovered combination in venue
+        c_uncov = copy.deepcopy(factored)
+        c_uncov["tables"][1]["rules"][1]["when"]["year"] = [2026]
+        rep_uncov = json.loads(self.check_contract(c_uncov, name="factored_uncov.json").stdout)
+        self.assertEqual(rep_uncov["gates"]["G2"], "FAIL")
+        self.assertEqual(
+            rep_uncov["g2_findings"]["uncovered_combinations"],
+            [{"table_id": "venue", "input": {"mode": "qualify", "year": 2025}}],
+        )
+        self.assertIn("venue.year", rep_uncov["g2_findings"]["uncovered_axes_summary"])
+        by_tid = {t["table_id"]: t for t in rep_uncov["g2_findings"]["tables"]}
+        self.assertEqual(by_tid["timing"]["status"], "PASS")
+        self.assertEqual(by_tid["venue"]["status"], "FAIL")
+
+        # Pinpoint conflict + dead rule in timing
+        c_conf = copy.deepcopy(factored)
+        c_conf["tables"][0]["rules"][1]["when"] = {"mode": "none", "nights": "below60"}
+        c_conf["tables"][0]["rules"][1]["priority"] = 10
+        rep_conf = json.loads(self.check_contract(c_conf, name="factored_conf.json").stdout)
+        self.assertEqual(rep_conf["gates"]["G2"], "FAIL")
+        self.assertEqual(rep_conf["g2_findings"]["dead_or_shadowed_rules"][0]["table_id"], "timing")
+        c_eq_conf = copy.deepcopy(factored)
+        c_eq_conf["tables"][0]["rules"].append({
+            **copy.deepcopy(c_eq_conf["tables"][0]["rules"][0]),
+            "id": "T-CONFLICT",
+            "expected": {"status": "DEFINED", "value": "other"},
+        })
+        c_eq_conf["verification_plan"][0]["targets"].append("T-CONFLICT")
+        rep_eq_conf = json.loads(self.check_contract(c_eq_conf, name="factored_eq_conf.json").stdout)
+        self.assertEqual(rep_eq_conf["g2_findings"]["rule_conflicts"][0]["table_id"], "timing")
+
+        # Pinpoint formal invariant violation in timing & formal MR violation in venue
+        c_inv_fail = copy.deepcopy(factored)
+        c_inv_fail["tables"][0]["rules"][1]["expected"]["value"] = "insufficientData"
+        rep_inv_fail = json.loads(self.check_contract(c_inv_fail, name="factored_inv_fail.json").stdout)
+        self.assertEqual(rep_inv_fail["g2_findings"]["invariant_violations"][0]["table_id"], "timing")
+
+        c_mr_fail = copy.deepcopy(factored)
+        c_mr_fail["tables"][1]["rules"][1]["when"]["year"] = [2026]
+        c_mr_fail["tables"][1]["rules"].append({
+            **copy.deepcopy(c_mr_fail["tables"][1]["rules"][1]),
+            "id": "V-QUAL-2025",
+            "when": {"mode": "qualify", "year": 2025},
+            "expected": {"status": "DEFINED", "value": "differentVenue"},
+        })
+        c_mr_fail["verification_plan"][0]["targets"].append("V-QUAL-2025")
+        rep_mr_fail = json.loads(self.check_contract(c_mr_fail, name="factored_mr_fail.json").stdout)
+        self.assertEqual(rep_mr_fail["g2_findings"]["metamorphic_violations"][0]["table_id"], "venue")
+
+        # Schema rejections: duplicate IDs across tables, mixing flat + tables, formal top-level cross-table
+        dup_rule = copy.deepcopy(factored)
+        dup_rule["tables"][1]["rules"][0]["id"] = "T-NONE"
+        self.assertEqual(self.check_contract(dup_rule, name="dup_rule.json").returncode, 2)
+
+        mixed_flat = copy.deepcopy(factored)
+        mixed_flat["axes"] = [{"id": "x", "values": [1]}]
+        self.assertEqual(self.check_contract(mixed_flat, name="mixed_flat.json").returncode, 2)
+
+        formal_top_inv = copy.deepcopy(factored)
+        formal_top_inv["invariants"][0]["assert_expected"] = {"op": "equals", "value": "x"}
+        self.assertEqual(self.check_contract(formal_top_inv, name="formal_top_inv.json").returncode, 2)
+
+        formal_top_mr = copy.deepcopy(factored)
+        formal_top_mr["metamorphic_relations"] = [{
+            "id": "MR-TOP",
+            "requirement_refs": ["REQ-TIMING"],
+            "description": "Invalid formal top-level MR",
+            "transform": {"axis": "mode", "from": "none", "to": "qualify"},
+            "relation": "equal_expected",
+            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:timing"]},
+            "decision": {"status": "CONFIRMED", "authority": "user"},
+            "risk": "HIGH",
+            "verification": {"status": "PASS", "test_refs": ["CrossTests::testTop"]},
+        }]
+        self.assertEqual(self.check_contract(formal_top_mr, name="formal_top_mr.json").returncode, 2)
+
+        # diff isolates timing rule edit without false overlap with venue's identically named 'mode' axis
+        factored_v2 = copy.deepcopy(factored)
+        factored_v2["contract_version"] = "1.1.0"
+        factored_v2["tables"][0]["rules"][0]["expected"]["value"] = "insufficient"
+        p_v2 = self.write_json("factored_v2.json", factored_v2)
+        d_targeted = json.loads(
+            self.run_cli("diff", "--old", str(self.scratch / "factored_ok.json"), "--new", str(p_v2)).stdout
+        )
+        self.assertEqual(d_targeted["reverification_scope"], "targeted")
+        self.assertEqual(d_targeted["affected_table_ids"], ["timing"])
+        self.assertEqual(d_targeted["overlapping_rule_ids"], [])
+        self.assertEqual(d_targeted["rules_modified"], ["T-NONE"])
+
+        # Adding a table or converting flat <-> factored -> full reverification
+        factored_add_t = copy.deepcopy(factored)
+        factored_add_t["contract_version"] = "1.2.0"
+        factored_add_t["tables"].append({
+            "id": "extra",
+            "axes": [{"id": "flag", "values": [True, False]}],
+            "rules": [{
+                **copy.deepcopy(factored["tables"][0]["rules"][0]),
+                "id": "E-1",
+                "when": {"flag": "*"},
+            }],
+        })
+        p_add_t = self.write_json("factored_add_t.json", factored_add_t)
+        d_add_t = json.loads(
+            self.run_cli("diff", "--old", str(self.scratch / "factored_ok.json"), "--new", str(p_add_t)).stdout
+        )
+        self.assertEqual(d_add_t["reverification_scope"], "full")
+        self.assertEqual(d_add_t["tables_added"], ["extra"])
+        self.assertEqual(d_add_t["affected_table_ids"], ["extra"])
+
+        flat_p = self.write_json("flat_for_diff.json", make_base_contract())
+        d_conv = json.loads(self.run_cli("diff", "--old", str(flat_p), "--new", str(p_v2)).stdout)
+        self.assertEqual(d_conv["reverification_scope"], "full")
+        self.assertEqual(sorted(d_conv["affected_table_ids"]), ["timing", "venue"])
+
+        # check_acceptance.py --contract works with factored rule IDs
+        exp_p = self.write_json("acc_exp.json", [{
+            "case": "c1",
+            "path": ["slot"],
+            "expect": {"value": "combined"},
+            "rule_ids": ["T-BOTH", "INV-CROSS-ORDER"],
+        }])
+        obs_p = self.write_json("acc_obs.json", {"slot": {"value": "combined"}})
+        acc_proc = subprocess.run(
+            [sys.executable, "-B", str(accept_script), str(exp_p), str(obs_p), "--contract", str(self.scratch / "factored_ok.json")],
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(acc_proc.returncode, 0, acc_proc.stderr or acc_proc.stdout)
+
+    def test_complexity_smell_warnings_and_strict_mode(self):
+        # 1. Small contract (< 64 combos) with > 70% exclusions should NOT trigger high_exclusion_ratio
+        small = make_base_contract()
+        small["axes"] = [
+            {"id": "a", "values": [0, 1]},
+            {"id": "b", "values": [0, 1]},
+            {"id": "c", "values": [0, 1]},
+            {"id": "d", "values": [0, 1]},
+        ]  # 16 combinations
+        small["exclusions"] = [
+            {"id": "EX-1", "when": {"a": 1}, "reason": "r", "evidence_refs": ["s:1"]},
+            {"id": "EX-2", "when": {"b": 1}, "reason": "r", "evidence_refs": ["s:1"]},
+            {"id": "EX-3", "when": {"c": 1}, "reason": "r", "evidence_refs": ["s:1"]},
+        ]  # leaves only 2/16 legal (87.5% excluded, but domain=16 < 64)
+        small["rules"] = [{
+            **copy.deepcopy(small["rules"][0]),
+            "id": "ONLY-1",
+            "when": {"a": "*", "b": "*", "c": "*", "d": "*"},
+            "verification": {"status": "NOT_RUN", "test_refs": ["T::1"]},
+        }]
+        small["verification_plan"] = [{"id": "VP-1", "targets": ["ONLY-1"], "mode": "automated", "test_refs": ["T"]}]
+        small_proc = self.check_contract(small, "--strict-complexity", name="small_excl.json")
+        self.assertEqual(small_proc.returncode, 0, small_proc.stderr or small_proc.stdout)
+        small_rep = json.loads(small_proc.stdout)
+        self.assertFalse(any("complexity_warning" in w for w in small_rep["warnings"]))
+
+        # 2. Flat pseudo-node Cartesian product (>64 combos, >70% excluded, >30 rules, >2000 domain, >24 KB)
+        nodes = [f"n{i}" for i in range(40)]
+        vals = [f"v{i}" for i in range(60)]  # 40 * 60 = 2400 (> 2000)
+        bloated = {
+            "contract_id": "bloated-flat",
+            "contract_version": "1.0.0",
+            "frozen": False,
+            "requirements": [{"id": "REQ-1", "source": "s:1", "text": "Bloated test."}],
+            "axes": [
+                {"id": "node", "values": nodes},
+                {"id": "x", "values": vals},
+            ],
+            "exclusions": [
+                {
+                    "id": "EX-CROSS",
+                    "when": {"node": nodes[1:], "x": vals[2:]},
+                    "reason": "Cross-node incompatibility",
+                    "evidence_refs": ["s:1"],
+                }
+            ],
+            "rules": [
+                {
+                    "id": f"R-{i:02d}",
+                    "requirement_refs": ["REQ-1"],
+                    "when": {"node": nodes[i], "x": "*"},
+                    "expected": {"status": "DEFINED", "value": f"out_{i}" + ("_" * 650)},
+                    "evidence": {"type": "USER_EXPLICIT", "refs": ["s:1"]},
+                    "decision": {"status": "CONFIRMED", "authority": "user"},
+                    "risk": "LOW",
+                    "verification": {"status": "NOT_RUN", "test_refs": []},
+                }
+                for i in range(40)
+            ],
+        }
+        warn_proc = self.check_contract(bloated, name="bloated.json")
+        self.assertEqual(warn_proc.returncode, 0, warn_proc.stderr or warn_proc.stdout)
+        warn_rep = json.loads(warn_proc.stdout)
+        self.assertEqual(warn_rep["overall_status"], "PASS")
+        warning_kinds = {w["complexity_warning"] for w in warn_rep["warnings"] if "complexity_warning" in w}
+        self.assertEqual(
+            warning_kinds,
+            {"high_exclusion_ratio", "oversized_contract_bytes", "high_rule_count", "large_table_domain"},
+        )
+
+        strict_proc = self.check_contract(bloated, "--strict-complexity", name="bloated_strict.json")
+        self.assertEqual(strict_proc.returncode, 1)
+        strict_rep = json.loads(strict_proc.stdout)
+        self.assertEqual(strict_rep["overall_status"], "FAIL")
+        self.assertEqual(strict_rep["recommended_action"], "factor_contract")
+
 
 if __name__ == "__main__":
     unittest.main()

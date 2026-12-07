@@ -62,21 +62,36 @@ TOP_REQUIRED = frozenset({
     "contract_version",
     "frozen",
     "requirements",
-    "axes",
-    "rules",
 })
 TOP_OPTIONAL = frozenset({
+    "axes",
+    "rules",
     "exclusions",
     "invariants",
     "metamorphic_relations",
+    "tables",
     "conflicts",
     "verification_plan",
     "change_log",
     "applicability",
 })
+TABLE_REQUIRED = frozenset({"id", "axes", "rules"})
+TABLE_OPTIONAL = frozenset({
+    "name",
+    "description",
+    "exclusions",
+    "invariants",
+    "metamorphic_relations",
+})
 
 MAX_UNCACHED_EXAMPLES = 50
 NAMED_EFFECT_TARGET_KEYS = ("target", "field", "key")
+
+COMPLEXITY_MIN_DOMAIN_FOR_EXCLUSION_WARN = 64
+COMPLEXITY_MAX_EXCLUSION_RATIO = 0.70
+COMPLEXITY_MAX_CONTRACT_BYTES = 24576
+COMPLEXITY_MAX_ACTIVE_RULES = 30
+COMPLEXITY_MAX_TABLE_DOMAIN = 2000
 
 
 def format_json_value(value, *, compact=False, level=0, sort_keys=False):
@@ -348,67 +363,13 @@ def parse_verification(raw_verif, label):
     return out
 
 
-def parse_and_validate_contract(raw_bytes):
-    raw_obj = read_json(raw_bytes)
-    require_allowed_keys(raw_obj, TOP_REQUIRED, TOP_OPTIONAL, "contract")
-
-    contract_id = require_nonempty_str(raw_obj["contract_id"], "contract_id")
-    contract_version = require_nonempty_str(raw_obj["contract_version"], "contract_version")
-    frozen = require_bool(raw_obj["frozen"], "frozen")
-
-    applicability = None
-    if raw_obj.get("applicability") is not None:
-        raw_app = raw_obj["applicability"]
-        require_allowed_keys(
-            raw_app,
-            {"mode", "high_risk", "reason"},
-            {"criteria_matched"},
-            "applicability",
-        )
-        mode = require_nonempty_str(raw_app["mode"], "applicability.mode")
-        if mode not in APPLICABILITY_MODES:
-            raise ValueError(f"applicability.mode unsupported: {mode!r}")
-        applicability = {
-            "mode": mode,
-            "high_risk": require_bool(raw_app["high_risk"], "applicability.high_risk"),
-            "reason": require_nonempty_str(raw_app["reason"], "applicability.reason"),
-        }
-        if "criteria_matched" in raw_app and raw_app["criteria_matched"] is not None:
-            applicability["criteria_matched"] = require_str_list(
-                raw_app["criteria_matched"], "applicability.criteria_matched"
-            )
-
-    # Requirements
-    raw_reqs = raw_obj["requirements"]
-    if not isinstance(raw_reqs, list) or not raw_reqs:
-        raise ValueError("requirements must be a non-empty list")
-    requirements = []
-    req_ids = set()
-    for idx, req in enumerate(raw_reqs):
-        label = f"requirements[{idx}]"
-        require_allowed_keys(req, {"id", "source", "text"}, {"version", "scope", "authority"}, label)
-        rid = require_nonempty_str(req["id"], f"{label}.id")
-        if rid in req_ids:
-            raise ValueError(f"Duplicate requirement id: {rid!r}")
-        req_ids.add(rid)
-        item = {
-            "id": rid,
-            "source": require_nonempty_str(req["source"], f"{label}.source"),
-            "text": require_nonempty_str(req["text"], f"{label}.text"),
-        }
-        for opt in ("version", "scope", "authority"):
-            if opt in req and req[opt] is not None:
-                item[opt] = require_nonempty_str(req[opt], f"{label}.{opt}")
-        requirements.append(item)
-
-    # Axes
-    raw_axes = raw_obj["axes"]
+def parse_axes(raw_axes, *, label_prefix="axes"):
     if not isinstance(raw_axes, list) or not raw_axes:
-        raise ValueError("axes must be a non-empty list")
+        raise ValueError(f"{label_prefix} must be a non-empty list")
     axes = []
     axes_by_id = {}
     for idx, axis in enumerate(raw_axes):
-        label = f"axes[{idx}]"
+        label = f"{label_prefix}[{idx}]"
         require_allowed_keys(
             axis,
             {"id", "values"},
@@ -456,33 +417,20 @@ def parse_and_validate_contract(raw_bytes):
             parsed_axis["dependencies"] = axis["dependencies"]
         axes.append(parsed_axis)
         axes_by_id[aid] = parsed_axis
+    return axes, axes_by_id
 
-    # Pre-scan conflict IDs (rules/invariants can reference conflict_refs, conflicts can reference rule_ids)
-    raw_conflicts = raw_obj.get("conflicts", [])
-    if not isinstance(raw_conflicts, list):
-        raise ValueError("conflicts must be a list")
-    conflict_ids = set()
-    for idx, c in enumerate(raw_conflicts):
-        if not isinstance(c, dict) or "id" not in c:
-            raise ValueError(f"conflicts[{idx}] must be an object with id")
-        cid = require_nonempty_str(c["id"], f"conflicts[{idx}].id")
-        if cid in conflict_ids:
-            raise ValueError(f"Duplicate conflict id: {cid!r}")
-        conflict_ids.add(cid)
 
-    # Exclusions
-    raw_exclusions = raw_obj.get("exclusions", [])
+def parse_exclusions(raw_exclusions, axes_by_id, seen_excl_ids, *, label_prefix="exclusions"):
     if not isinstance(raw_exclusions, list):
-        raise ValueError("exclusions must be a list")
+        raise ValueError(f"{label_prefix} must be a list")
     exclusions = []
-    excl_ids = set()
     for idx, exc in enumerate(raw_exclusions):
-        label = f"exclusions[{idx}]"
+        label = f"{label_prefix}[{idx}]"
         require_allowed_keys(exc, {"id", "when", "reason", "evidence_refs"}, set(), label)
         eid = require_nonempty_str(exc["id"], f"{label}.id")
-        if eid in excl_ids:
+        if eid in seen_excl_ids:
             raise ValueError(f"Duplicate exclusion id: {eid!r}")
-        excl_ids.add(eid)
+        seen_excl_ids.add(eid)
         parsed_when = parse_condition_dict(
             exc["when"], axes_by_id, require_all_axes=False, allow_empty=False, label=f"{label}.when"
         )
@@ -493,15 +441,26 @@ def parse_and_validate_contract(raw_bytes):
             "reason": require_nonempty_str(exc["reason"], f"{label}.reason"),
             "evidence_refs": require_str_list(exc["evidence_refs"], f"{label}.evidence_refs", nonempty=True),
         })
+    return exclusions
 
-    # Rules
-    raw_rules = raw_obj["rules"]
+
+def parse_rules(
+    raw_rules,
+    axes_by_id,
+    req_ids,
+    conflict_ids,
+    contract_version,
+    seen_rule_ids,
+    all_target_ids,
+    *,
+    table_id=None,
+    label_prefix="rules",
+):
     if not isinstance(raw_rules, list) or not raw_rules:
-        raise ValueError("rules must be a non-empty list")
+        raise ValueError(f"{label_prefix} must be a non-empty list")
     rules = []
-    rule_ids = set()
     for idx, rule in enumerate(raw_rules):
-        label = f"rules[{idx}]"
+        label = f"{label_prefix}[{idx}]"
         require_allowed_keys(
             rule,
             {"id", "requirement_refs", "when", "expected", "evidence", "decision", "risk", "verification"},
@@ -509,9 +468,10 @@ def parse_and_validate_contract(raw_bytes):
             label,
         )
         rid = require_nonempty_str(rule["id"], f"{label}.id")
-        if rid in rule_ids:
+        if rid in seen_rule_ids or rid in all_target_ids:
             raise ValueError(f"Duplicate target/rule id: {rid!r}")
-        rule_ids.add(rid)
+        seen_rule_ids.add(rid)
+        all_target_ids.add(rid)
 
         req_refs = require_str_list(rule["requirement_refs"], f"{label}.requirement_refs", nonempty=True)
         unknown_reqs = [r for r in req_refs if r not in req_ids]
@@ -570,6 +530,7 @@ def parse_and_validate_contract(raw_bytes):
 
         rules.append({
             "id": rid,
+            "table_id": table_id,
             "requirement_refs": req_refs,
             "when_raw": rule["when"],
             "when_parsed": when_parsed,
@@ -582,8 +543,203 @@ def parse_and_validate_contract(raw_bytes):
             "effects": effects,
             "combine_mode": combine_mode,
         })
+    return rules
 
-    # Parse conflicts now that rule_ids is known
+
+def parse_invariants(
+    raw_invs,
+    axes_by_id,
+    req_ids,
+    conflict_ids,
+    all_target_ids,
+    *,
+    table_id=None,
+    allow_formal=True,
+    label_prefix="invariants",
+):
+    if not isinstance(raw_invs, list):
+        raise ValueError(f"{label_prefix} must be a list")
+    invariants = []
+    for idx, inv in enumerate(raw_invs):
+        label = f"{label_prefix}[{idx}]"
+        require_allowed_keys(
+            inv,
+            {"id", "requirement_refs", "description", "evidence", "decision", "risk", "verification"},
+            {"scope", "exception_when", "assert_expected"},
+            label,
+        )
+        iid = require_nonempty_str(inv["id"], f"{label}.id")
+        if iid in all_target_ids:
+            raise ValueError(f"Duplicate target/invariant id: {iid!r}")
+        all_target_ids.add(iid)
+
+        req_refs = require_str_list(inv["requirement_refs"], f"{label}.requirement_refs", nonempty=True)
+        unknown_reqs = [r for r in req_refs if r not in req_ids]
+        if unknown_reqs:
+            raise ValueError(f"{label}.requirement_refs references unknown requirement(s): {unknown_reqs}")
+
+        scope_raw = inv.get("scope", {})
+        scope_parsed = parse_condition_dict(
+            scope_raw, axes_by_id, require_all_axes=False, allow_empty=True, label=f"{label}.scope"
+        )
+        raw_excs = inv.get("exception_when", [])
+        if not isinstance(raw_excs, list):
+            raise ValueError(f"{label}.exception_when must be a list")
+        exc_parsed = [
+            parse_condition_dict(
+                item, axes_by_id, require_all_axes=False, allow_empty=False, label=f"{label}.exception_when[{i}]"
+            )
+            for i, item in enumerate(raw_excs)
+        ]
+
+        assert_exp = None
+        assert_exp_raw = None
+        if inv.get("assert_expected") is not None:
+            if not allow_formal:
+                raise ValueError(
+                    f"{label}.assert_expected must be placed inside its owning table in tables[] for factored contracts"
+                )
+            raw_ae = inv["assert_expected"]
+            require_allowed_keys(raw_ae, {"op"}, {"value", "values"}, f"{label}.assert_expected")
+            op = require_nonempty_str(raw_ae["op"], f"{label}.assert_expected.op")
+            if op not in ASSERT_OPS:
+                raise ValueError(f"{label}.assert_expected.op unsupported: {op!r}")
+            if op in ("equals", "not_equals"):
+                if "value" not in raw_ae:
+                    raise ValueError(f"{label}.assert_expected.value is required for op={op!r}")
+                assert_exp = {"op": op, "value_key": canonical_key(raw_ae["value"]), "value": raw_ae["value"]}
+                assert_exp_raw = {"op": op, "value": raw_ae["value"]}
+            else:
+                vals = raw_ae.get("values")
+                if not isinstance(vals, list) or not vals:
+                    raise ValueError(f"{label}.assert_expected.values must be a non-empty list for op={op!r}")
+                assert_exp = {"op": op, "value_keys": frozenset(canonical_key(v) for v in vals), "values": vals}
+                assert_exp_raw = {"op": op, "values": vals}
+
+        risk = require_nonempty_str(inv["risk"], f"{label}.risk").upper()
+        if risk not in RISK_LEVELS:
+            raise ValueError(f"{label}.risk unsupported: {inv['risk']!r}")
+
+        invariants.append({
+            "id": iid,
+            "table_id": table_id,
+            "requirement_refs": req_refs,
+            "description": require_nonempty_str(inv["description"], f"{label}.description"),
+            "scope_raw": scope_raw,
+            "scope_parsed": scope_parsed,
+            "exception_when_raw": raw_excs,
+            "exception_when_parsed": exc_parsed,
+            "assert_expected_raw": assert_exp_raw,
+            "assert_expected": assert_exp,
+            "evidence": parse_evidence(inv["evidence"], f"{label}.evidence"),
+            "decision": parse_decision(inv["decision"], conflict_ids, f"{label}.decision"),
+            "risk": risk,
+            "verification": parse_verification(inv["verification"], f"{label}.verification"),
+        })
+    return invariants
+
+
+def parse_metamorphic_relations(
+    raw_mrs,
+    axes_by_id,
+    req_ids,
+    conflict_ids,
+    all_target_ids,
+    *,
+    table_id=None,
+    allow_formal=True,
+    label_prefix="metamorphic_relations",
+):
+    if not isinstance(raw_mrs, list):
+        raise ValueError(f"{label_prefix} must be a list")
+    metamorphic_relations = []
+    for idx, mr in enumerate(raw_mrs):
+        label = f"{label_prefix}[{idx}]"
+        require_allowed_keys(
+            mr,
+            {"id", "requirement_refs", "description", "evidence", "decision", "risk", "verification"},
+            {"scope", "exception_when", "transform", "relation"},
+            label,
+        )
+        mid = require_nonempty_str(mr["id"], f"{label}.id")
+        if mid in all_target_ids:
+            raise ValueError(f"Duplicate target/metamorphic id: {mid!r}")
+        all_target_ids.add(mid)
+
+        req_refs = require_str_list(mr["requirement_refs"], f"{label}.requirement_refs", nonempty=True)
+        unknown_reqs = [r for r in req_refs if r not in req_ids]
+        if unknown_reqs:
+            raise ValueError(f"{label}.requirement_refs references unknown requirement(s): {unknown_reqs}")
+
+        scope_raw_mr = mr.get("scope", {})
+        scope_parsed = parse_condition_dict(
+            scope_raw_mr, axes_by_id, require_all_axes=False, allow_empty=True, label=f"{label}.scope"
+        )
+        raw_excs = mr.get("exception_when", [])
+        if not isinstance(raw_excs, list):
+            raise ValueError(f"{label}.exception_when must be a list")
+        exc_parsed = [
+            parse_condition_dict(
+                item, axes_by_id, require_all_axes=False, allow_empty=False, label=f"{label}.exception_when[{i}]"
+            )
+            for i, item in enumerate(raw_excs)
+        ]
+
+        transform = None
+        transform_raw = None
+        relation = None
+        if mr.get("transform") is not None or mr.get("relation") is not None:
+            if not allow_formal:
+                raise ValueError(
+                    f"{label} formal transform/relation must be placed inside its owning table in tables[] for factored contracts"
+                )
+            if mr.get("transform") is None or mr.get("relation") is None:
+                raise ValueError(f"{label} transform and relation must be provided together")
+            raw_t = mr["transform"]
+            require_allowed_keys(raw_t, {"axis", "from", "to"}, set(), f"{label}.transform")
+            t_axis = require_nonempty_str(raw_t["axis"], f"{label}.transform.axis")
+            if t_axis not in axes_by_id:
+                raise ValueError(f"{label}.transform.axis undeclared: {t_axis!r}")
+            t_from = raw_t["from"]
+            t_to = raw_t["to"]
+            if not is_scalar(t_from) or not is_scalar(t_to):
+                raise ValueError(f"{label}.transform from/to must be scalars")
+            k_from = scalar_key(t_from)
+            k_to = scalar_key(t_to)
+            valid_keys = axes_by_id[t_axis]["value_key_set"]
+            if k_from not in valid_keys or k_to not in valid_keys:
+                raise ValueError(f"{label}.transform from/to must belong to axis {t_axis!r} values")
+            relation = require_nonempty_str(mr["relation"], f"{label}.relation")
+            if relation not in METAMORPHIC_RELATIONS:
+                raise ValueError(f"{label}.relation unsupported: {relation!r}")
+            transform_raw = {"axis": t_axis, "from": t_from, "to": t_to}
+            transform = {"axis": t_axis, "from": t_from, "to": t_to, "from_key": k_from, "to_key": k_to}
+
+        risk = require_nonempty_str(mr["risk"], f"{label}.risk").upper()
+        if risk not in RISK_LEVELS:
+            raise ValueError(f"{label}.risk unsupported: {mr['risk']!r}")
+
+        metamorphic_relations.append({
+            "id": mid,
+            "table_id": table_id,
+            "requirement_refs": req_refs,
+            "description": require_nonempty_str(mr["description"], f"{label}.description"),
+            "scope_raw": scope_raw_mr,
+            "scope_parsed": scope_parsed,
+            "exception_when_raw": raw_excs,
+            "exception_when_parsed": exc_parsed,
+            "transform_raw": transform_raw,
+            "transform": transform,
+            "relation": relation,
+            "evidence": parse_evidence(mr["evidence"], f"{label}.evidence"),
+            "decision": parse_decision(mr["decision"], conflict_ids, f"{label}.decision"),
+            "risk": risk,
+            "verification": parse_verification(mr["verification"], f"{label}.verification"),
+        })
+    return metamorphic_relations
+
+
+def parse_conflicts(raw_conflicts, rule_ids):
     conflicts = []
     for idx, c in enumerate(raw_conflicts):
         label = f"conflicts[{idx}]"
@@ -627,172 +783,236 @@ def parse_and_validate_contract(raw_bytes):
             "resolution_evidence_refs": res_refs,
             "risk": c_risk,
         })
+    return conflicts
 
-    # Invariants
-    raw_invs = raw_obj.get("invariants", [])
-    if not isinstance(raw_invs, list):
-        raise ValueError("invariants must be a list")
-    invariants = []
-    inv_ids = set()
-    all_target_ids = set(rule_ids)
-    for idx, inv in enumerate(raw_invs):
-        label = f"invariants[{idx}]"
+
+def parse_and_validate_contract(raw_bytes):
+    raw_obj = read_json(raw_bytes)
+    require_allowed_keys(raw_obj, TOP_REQUIRED, TOP_OPTIONAL, "contract")
+
+    contract_id = require_nonempty_str(raw_obj["contract_id"], "contract_id")
+    contract_version = require_nonempty_str(raw_obj["contract_version"], "contract_version")
+    frozen = require_bool(raw_obj["frozen"], "frozen")
+
+    applicability = None
+    if raw_obj.get("applicability") is not None:
+        raw_app = raw_obj["applicability"]
         require_allowed_keys(
-            inv,
-            {"id", "requirement_refs", "description", "evidence", "decision", "risk", "verification"},
-            {"scope", "exception_when", "assert_expected"},
-            label,
+            raw_app,
+            {"mode", "high_risk", "reason"},
+            {"criteria_matched"},
+            "applicability",
         )
-        iid = require_nonempty_str(inv["id"], f"{label}.id")
-        if iid in all_target_ids or iid in inv_ids:
-            raise ValueError(f"Duplicate target/invariant id: {iid!r}")
-        inv_ids.add(iid)
-        all_target_ids.add(iid)
-
-        req_refs = require_str_list(inv["requirement_refs"], f"{label}.requirement_refs", nonempty=True)
-        unknown_reqs = [r for r in req_refs if r not in req_ids]
-        if unknown_reqs:
-            raise ValueError(f"{label}.requirement_refs references unknown requirement(s): {unknown_reqs}")
-
-        scope_raw = inv.get("scope", {})
-        scope_parsed = parse_condition_dict(
-            scope_raw, axes_by_id, require_all_axes=False, allow_empty=True, label=f"{label}.scope"
-        )
-        raw_excs = inv.get("exception_when", [])
-        if not isinstance(raw_excs, list):
-            raise ValueError(f"{label}.exception_when must be a list")
-        exc_parsed = [
-            parse_condition_dict(
-                item, axes_by_id, require_all_axes=False, allow_empty=False, label=f"{label}.exception_when[{i}]"
+        mode = require_nonempty_str(raw_app["mode"], "applicability.mode")
+        if mode not in APPLICABILITY_MODES:
+            raise ValueError(f"applicability.mode unsupported: {mode!r}")
+        applicability = {
+            "mode": mode,
+            "high_risk": require_bool(raw_app["high_risk"], "applicability.high_risk"),
+            "reason": require_nonempty_str(raw_app["reason"], "applicability.reason"),
+        }
+        if "criteria_matched" in raw_app and raw_app["criteria_matched"] is not None:
+            applicability["criteria_matched"] = require_str_list(
+                raw_app["criteria_matched"], "applicability.criteria_matched"
             )
-            for i, item in enumerate(raw_excs)
-        ]
 
-        assert_exp = None
-        assert_exp_raw = None
-        if inv.get("assert_expected") is not None:
-            raw_ae = inv["assert_expected"]
-            require_allowed_keys(raw_ae, {"op"}, {"value", "values"}, f"{label}.assert_expected")
-            op = require_nonempty_str(raw_ae["op"], f"{label}.assert_expected.op")
-            if op not in ASSERT_OPS:
-                raise ValueError(f"{label}.assert_expected.op unsupported: {op!r}")
-            if op in ("equals", "not_equals"):
-                if "value" not in raw_ae:
-                    raise ValueError(f"{label}.assert_expected.value is required for op={op!r}")
-                assert_exp = {"op": op, "value_key": canonical_key(raw_ae["value"]), "value": raw_ae["value"]}
-                assert_exp_raw = {"op": op, "value": raw_ae["value"]}
-            else:
-                vals = raw_ae.get("values")
-                if not isinstance(vals, list) or not vals:
-                    raise ValueError(f"{label}.assert_expected.values must be a non-empty list for op={op!r}")
-                assert_exp = {"op": op, "value_keys": frozenset(canonical_key(v) for v in vals), "values": vals}
-                assert_exp_raw = {"op": op, "values": vals}
+    # Requirements
+    raw_reqs = raw_obj["requirements"]
+    if not isinstance(raw_reqs, list) or not raw_reqs:
+        raise ValueError("requirements must be a non-empty list")
+    requirements = []
+    req_ids = set()
+    for idx, req in enumerate(raw_reqs):
+        label = f"requirements[{idx}]"
+        require_allowed_keys(req, {"id", "source", "text"}, {"version", "scope", "authority"}, label)
+        rid = require_nonempty_str(req["id"], f"{label}.id")
+        if rid in req_ids:
+            raise ValueError(f"Duplicate requirement id: {rid!r}")
+        req_ids.add(rid)
+        item = {
+            "id": rid,
+            "source": require_nonempty_str(req["source"], f"{label}.source"),
+            "text": require_nonempty_str(req["text"], f"{label}.text"),
+        }
+        for opt in ("version", "scope", "authority"):
+            if opt in req and req[opt] is not None:
+                item[opt] = require_nonempty_str(req[opt], f"{label}.{opt}")
+        requirements.append(item)
 
-        risk = require_nonempty_str(inv["risk"], f"{label}.risk").upper()
-        if risk not in RISK_LEVELS:
-            raise ValueError(f"{label}.risk unsupported: {inv['risk']!r}")
+    # Pre-scan conflict IDs (rules/invariants can reference conflict_refs, conflicts can reference rule_ids)
+    raw_conflicts = raw_obj.get("conflicts", [])
+    if not isinstance(raw_conflicts, list):
+        raise ValueError("conflicts must be a list")
+    conflict_ids = set()
+    for idx, c in enumerate(raw_conflicts):
+        if not isinstance(c, dict) or "id" not in c:
+            raise ValueError(f"conflicts[{idx}] must be an object with id")
+        cid = require_nonempty_str(c["id"], f"conflicts[{idx}].id")
+        if cid in conflict_ids:
+            raise ValueError(f"Duplicate conflict id: {cid!r}")
+        conflict_ids.add(cid)
 
-        invariants.append({
-            "id": iid,
-            "requirement_refs": req_refs,
-            "description": require_nonempty_str(inv["description"], f"{label}.description"),
-            "scope_raw": scope_raw,
-            "scope_parsed": scope_parsed,
-            "exception_when_raw": raw_excs,
-            "exception_when_parsed": exc_parsed,
-            "assert_expected_raw": assert_exp_raw,
-            "assert_expected": assert_exp,
-            "evidence": parse_evidence(inv["evidence"], f"{label}.evidence"),
-            "decision": parse_decision(inv["decision"], conflict_ids, f"{label}.decision"),
-            "risk": risk,
-            "verification": parse_verification(inv["verification"], f"{label}.verification"),
-        })
+    seen_excl_ids = set()
+    seen_rule_ids = set()
+    all_target_ids = set()
 
-    # Metamorphic relations
-    raw_mrs = raw_obj.get("metamorphic_relations", [])
-    if not isinstance(raw_mrs, list):
-        raise ValueError("metamorphic_relations must be a list")
-    metamorphic_relations = []
-    mr_ids = set()
-    for idx, mr in enumerate(raw_mrs):
-        label = f"metamorphic_relations[{idx}]"
-        require_allowed_keys(
-            mr,
-            {"id", "requirement_refs", "description", "evidence", "decision", "risk", "verification"},
-            {"scope", "exception_when", "transform", "relation"},
-            label,
-        )
-        mid = require_nonempty_str(mr["id"], f"{label}.id")
-        if mid in all_target_ids or mid in mr_ids:
-            raise ValueError(f"Duplicate target/metamorphic id: {mid!r}")
-        mr_ids.add(mid)
-        all_target_ids.add(mid)
+    if raw_obj.get("tables") is not None:
+        if any(raw_obj.get(k) is not None for k in ("axes", "rules", "exclusions")):
+            raise ValueError("Cannot combine top-level axes/rules/exclusions with tables")
+        raw_tables = raw_obj["tables"]
+        if not isinstance(raw_tables, list) or not raw_tables:
+            raise ValueError("tables must be a non-empty list")
 
-        req_refs = require_str_list(mr["requirement_refs"], f"{label}.requirement_refs", nonempty=True)
-        unknown_reqs = [r for r in req_refs if r not in req_ids]
-        if unknown_reqs:
-            raise ValueError(f"{label}.requirement_refs references unknown requirement(s): {unknown_reqs}")
+        factored = True
+        parsed_tables = []
+        seen_table_ids = set()
+        axes = []
+        axes_by_id = {}
+        exclusions = []
+        rules = []
+        invariants = []
+        metamorphic_relations = []
 
-        scope_raw_mr = mr.get("scope", {})
-        scope_parsed = parse_condition_dict(
-            scope_raw_mr, axes_by_id, require_all_axes=False, allow_empty=True, label=f"{label}.scope"
-        )
-        raw_excs = mr.get("exception_when", [])
-        if not isinstance(raw_excs, list):
-            raise ValueError(f"{label}.exception_when must be a list")
-        exc_parsed = [
-            parse_condition_dict(
-                item, axes_by_id, require_all_axes=False, allow_empty=False, label=f"{label}.exception_when[{i}]"
+        for idx, raw_table in enumerate(raw_tables):
+            t_label = f"tables[{idx}]"
+            require_allowed_keys(raw_table, TABLE_REQUIRED, TABLE_OPTIONAL, t_label)
+            tid = require_nonempty_str(raw_table["id"], f"{t_label}.id")
+            if tid in seen_table_ids:
+                raise ValueError(f"Duplicate table id: {tid!r}")
+            seen_table_ids.add(tid)
+
+            t_axes, t_axes_by_id = parse_axes(raw_table["axes"], label_prefix=f"{t_label}.axes")
+            t_excls = parse_exclusions(
+                raw_table.get("exclusions", []),
+                t_axes_by_id,
+                seen_excl_ids,
+                label_prefix=f"{t_label}.exclusions",
             )
-            for i, item in enumerate(raw_excs)
-        ]
+            t_rules = parse_rules(
+                raw_table["rules"],
+                t_axes_by_id,
+                req_ids,
+                conflict_ids,
+                contract_version,
+                seen_rule_ids,
+                all_target_ids,
+                table_id=tid,
+                label_prefix=f"{t_label}.rules",
+            )
+            t_invs = parse_invariants(
+                raw_table.get("invariants", []),
+                t_axes_by_id,
+                req_ids,
+                conflict_ids,
+                all_target_ids,
+                table_id=tid,
+                allow_formal=True,
+                label_prefix=f"{t_label}.invariants",
+            )
+            t_mrs = parse_metamorphic_relations(
+                raw_table.get("metamorphic_relations", []),
+                t_axes_by_id,
+                req_ids,
+                conflict_ids,
+                all_target_ids,
+                table_id=tid,
+                allow_formal=True,
+                label_prefix=f"{t_label}.metamorphic_relations",
+            )
+            table_obj = {
+                "id": tid,
+                "axes": t_axes,
+                "axes_by_id": t_axes_by_id,
+                "exclusions": t_excls,
+                "rules": t_rules,
+                "invariants": t_invs,
+                "metamorphic_relations": t_mrs,
+            }
+            for opt in ("name", "description"):
+                if opt in raw_table and raw_table[opt] is not None:
+                    table_obj[opt] = require_nonempty_str(raw_table[opt], f"{t_label}.{opt}")
+            parsed_tables.append(table_obj)
+            rules.extend(t_rules)
+            invariants.extend(t_invs)
+            metamorphic_relations.extend(t_mrs)
 
-        transform = None
-        transform_raw = None
-        relation = None
-        if mr.get("transform") is not None or mr.get("relation") is not None:
-            if mr.get("transform") is None or mr.get("relation") is None:
-                raise ValueError(f"{label} transform and relation must be provided together")
-            raw_t = mr["transform"]
-            require_allowed_keys(raw_t, {"axis", "from", "to"}, set(), f"{label}.transform")
-            t_axis = require_nonempty_str(raw_t["axis"], f"{label}.transform.axis")
-            if t_axis not in axes_by_id:
-                raise ValueError(f"{label}.transform.axis undeclared: {t_axis!r}")
-            t_from = raw_t["from"]
-            t_to = raw_t["to"]
-            if not is_scalar(t_from) or not is_scalar(t_to):
-                raise ValueError(f"{label}.transform from/to must be scalars")
-            k_from = scalar_key(t_from)
-            k_to = scalar_key(t_to)
-            valid_keys = axes_by_id[t_axis]["value_key_set"]
-            if k_from not in valid_keys or k_to not in valid_keys:
-                raise ValueError(f"{label}.transform from/to must belong to axis {t_axis!r} values")
-            relation = require_nonempty_str(mr["relation"], f"{label}.relation")
-            if relation not in METAMORPHIC_RELATIONS:
-                raise ValueError(f"{label}.relation unsupported: {relation!r}")
-            transform_raw = {"axis": t_axis, "from": t_from, "to": t_to}
-            transform = {"axis": t_axis, "from": t_from, "to": t_to, "from_key": k_from, "to_key": k_to}
-
-        risk = require_nonempty_str(mr["risk"], f"{label}.risk").upper()
-        if risk not in RISK_LEVELS:
-            raise ValueError(f"{label}.risk unsupported: {mr['risk']!r}")
-
-        metamorphic_relations.append({
-            "id": mid,
-            "requirement_refs": req_refs,
-            "description": require_nonempty_str(mr["description"], f"{label}.description"),
-            "scope_raw": scope_raw_mr,
-            "scope_parsed": scope_parsed,
-            "exception_when_raw": raw_excs,
-            "exception_when_parsed": exc_parsed,
-            "transform_raw": transform_raw,
-            "transform": transform,
-            "relation": relation,
-            "evidence": parse_evidence(mr["evidence"], f"{label}.evidence"),
-            "decision": parse_decision(mr["decision"], conflict_ids, f"{label}.decision"),
-            "risk": risk,
-            "verification": parse_verification(mr["verification"], f"{label}.verification"),
-        })
+        conflicts = parse_conflicts(raw_conflicts, seen_rule_ids)
+        top_invariants = parse_invariants(
+            raw_obj.get("invariants", []),
+            {},
+            req_ids,
+            conflict_ids,
+            all_target_ids,
+            table_id=None,
+            allow_formal=False,
+            label_prefix="invariants",
+        )
+        top_mrs = parse_metamorphic_relations(
+            raw_obj.get("metamorphic_relations", []),
+            {},
+            req_ids,
+            conflict_ids,
+            all_target_ids,
+            table_id=None,
+            allow_formal=False,
+            label_prefix="metamorphic_relations",
+        )
+        invariants.extend(top_invariants)
+        metamorphic_relations.extend(top_mrs)
+    else:
+        if raw_obj.get("axes") is None or raw_obj.get("rules") is None:
+            raise ValueError("Contract must specify 'tables' or both 'axes' and 'rules'")
+        factored = False
+        axes, axes_by_id = parse_axes(raw_obj["axes"], label_prefix="axes")
+        exclusions = parse_exclusions(
+            raw_obj.get("exclusions", []),
+            axes_by_id,
+            seen_excl_ids,
+            label_prefix="exclusions",
+        )
+        rules = parse_rules(
+            raw_obj["rules"],
+            axes_by_id,
+            req_ids,
+            conflict_ids,
+            contract_version,
+            seen_rule_ids,
+            all_target_ids,
+            table_id=None,
+            label_prefix="rules",
+        )
+        conflicts = parse_conflicts(raw_conflicts, seen_rule_ids)
+        invariants = parse_invariants(
+            raw_obj.get("invariants", []),
+            axes_by_id,
+            req_ids,
+            conflict_ids,
+            all_target_ids,
+            table_id=None,
+            allow_formal=True,
+            label_prefix="invariants",
+        )
+        metamorphic_relations = parse_metamorphic_relations(
+            raw_obj.get("metamorphic_relations", []),
+            axes_by_id,
+            req_ids,
+            conflict_ids,
+            all_target_ids,
+            table_id=None,
+            allow_formal=True,
+            label_prefix="metamorphic_relations",
+        )
+        top_invariants = []
+        top_mrs = []
+        parsed_tables = [{
+            "id": "__default__",
+            "axes": axes,
+            "axes_by_id": axes_by_id,
+            "exclusions": exclusions,
+            "rules": rules,
+            "invariants": invariants,
+            "metamorphic_relations": metamorphic_relations,
+        }]
 
     # Verification plan
     raw_vp = raw_obj.get("verification_plan", [])
@@ -866,6 +1086,7 @@ def parse_and_validate_contract(raw_bytes):
         "contract_id": contract_id,
         "contract_version": contract_version,
         "frozen": frozen,
+        "factored": factored,
         "applicability": applicability,
         "requirements": requirements,
         "axes": axes,
@@ -875,6 +1096,9 @@ def parse_and_validate_contract(raw_bytes):
         "conflicts": conflicts,
         "invariants": invariants,
         "metamorphic_relations": metamorphic_relations,
+        "tables": parsed_tables,
+        "top_invariants": top_invariants,
+        "top_metamorphic_relations": top_mrs,
         "verification_plan": verification_plan,
         "change_log": change_log,
         "raw_obj": raw_obj,
@@ -1309,11 +1533,8 @@ def effects_are_compatible(effects_list):
     return ok
 
 
-def evaluate_g2(contract, *, max_combinations, timeout_seconds):
-    require_int(max_combinations, "max_combinations", minimum=1)
-    timeout_seconds = require_timeout_seconds(timeout_seconds, "timeout_seconds")
-
-    axes = contract["axes"]
+def evaluate_g2_table(table, *, deadline, table_id=None):
+    axes = table["axes"]
     total_domain_size = 1
     for axis in axes:
         total_domain_size *= len(axis["values"])
@@ -1326,7 +1547,7 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
         "rule_coverage_rate": None,
     }
 
-    def unknown_result(reason, unformalized=()):
+    def unknown_table_result(reason, unformalized=()):
         return {
             "status": "UNKNOWN",
             "indeterminate_reason": reason,
@@ -1345,34 +1566,27 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
             "empty_legal_domain": False,
         }
 
-    if total_domain_size > max_combinations:
-        return unknown_result("domain_exceeds_max_combinations")
-
-    if timeout_seconds <= 0:
-        return unknown_result("verification_timeout")
-
-    deadline = time.monotonic() + timeout_seconds
     axis_ids = [axis["id"] for axis in axes]
     axis_pairs = [list(zip(axis["values"], axis["value_keys"])) for axis in axes]
 
-    active_rules = [r for r in contract["rules"] if r["decision"]["status"] != "REJECTED"]
+    active_rules = [r for r in table["rules"] if r["decision"]["status"] != "REJECTED"]
     rule_matched_legal = {r["id"]: 0 for r in active_rules}
     rule_effective = {r["id"]: 0 for r in active_rules}
-    exclusion_hits = {exc["id"]: 0 for exc in contract["exclusions"]}
+    exclusion_hits = {exc["id"]: 0 for exc in table["exclusions"]}
 
     formal_invariants = [
-        inv for inv in contract["invariants"]
+        inv for inv in table["invariants"]
         if inv["decision"]["status"] != "REJECTED" and inv["assert_expected"] is not None
     ]
     formal_mrs = [
-        mr for mr in contract["metamorphic_relations"]
+        mr for mr in table["metamorphic_relations"]
         if mr["decision"]["status"] != "REJECTED" and mr["transform"] is not None
     ]
     unformalized_invariants = [
-        inv["id"] for inv in contract["invariants"]
+        inv["id"] for inv in table["invariants"]
         if inv["decision"]["status"] != "REJECTED" and inv["assert_expected"] is None
     ] + [
-        mr["id"] for mr in contract["metamorphic_relations"]
+        mr["id"] for mr in table["metamorphic_relations"]
         if mr["decision"]["status"] != "REJECTED" and mr["transform"] is None
     ]
     inv_checked = {inv["id"]: 0 for inv in formal_invariants}
@@ -1390,13 +1604,13 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
 
     for idx, combo in enumerate(itertools.product(*axis_pairs)):
         if (idx & 15) == 0 and time.monotonic() > deadline:
-            return unknown_result("verification_timeout", unformalized_invariants)
+            return unknown_table_result("verification_timeout", unformalized_invariants)
 
         combo_raw = {aid: pair[0] for aid, pair in zip(axis_ids, combo)}
         combo_keys = {aid: pair[1] for aid, pair in zip(axis_ids, combo)}
 
         excluded = False
-        for exc in contract["exclusions"]:
+        for exc in table["exclusions"]:
             if condition_matches(exc["when_parsed"], combo_keys):
                 exclusion_hits[exc["id"]] += 1
                 excluded = True
@@ -1414,9 +1628,12 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
         if not matched:
             uncovered_count += 1
             if len(uncovered_examples) < MAX_UNCACHED_EXAMPLES:
-                uncovered_examples.append(combo_raw)
+                uncovered_examples.append(
+                    {"table_id": table_id, "input": combo_raw} if table_id is not None else combo_raw
+                )
             for aid, val in combo_raw.items():
-                axis_bucket = uncovered_axes_summary.setdefault(aid, {})
+                axis_key = f"{table_id}.{aid}" if table_id is not None else aid
+                axis_bucket = uncovered_axes_summary.setdefault(axis_key, {})
                 vk = dumps_json(val, compact=True) if not isinstance(val, str) else val
                 axis_bucket[vk] = axis_bucket.get(vk, 0) + 1
             continue
@@ -1470,12 +1687,15 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
 
         if conflict_reason is not None:
             if len(rule_conflicts) < MAX_UNCACHED_EXAMPLES:
-                rule_conflicts.append({
+                entry = {
                     "rule_ids": [w["id"] for w in winners],
                     "priority": max_prio,
                     "conflict_reason": conflict_reason,
                     "counterexample": combo_raw,
-                })
+                }
+                if table_id is not None:
+                    entry["table_id"] = table_id
+                rule_conflicts.append(entry)
             continue
 
         winner = winners[0]
@@ -1491,7 +1711,7 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
 
         for inv_idx, inv in enumerate(formal_invariants):
             if (inv_idx & 15) == 0 and time.monotonic() > deadline:
-                return unknown_result("verification_timeout", unformalized_invariants)
+                return unknown_table_result("verification_timeout", unformalized_invariants)
             if not condition_matches(inv["scope_parsed"], combo_keys):
                 continue
             if any(condition_matches(ex, combo_keys) for ex in inv["exception_when_parsed"]):
@@ -1499,22 +1719,25 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
             inv_checked[inv["id"]] += 1
             if not check_assert_expected(inv["assert_expected"], winner["expected"]):
                 if len(invariant_violations) < MAX_UNCACHED_EXAMPLES:
-                    invariant_violations.append({
+                    entry = {
                         "invariant_id": inv["id"],
                         "rule_id": winner["id"],
                         "input": combo_raw,
                         "expected_value": winner["expected"]["value"],
-                    })
+                    }
+                    if table_id is not None:
+                        entry["table_id"] = table_id
+                    invariant_violations.append(entry)
 
     metamorphic_violations = []
     for mr in formal_mrs:
         if time.monotonic() > deadline:
-            return unknown_result("verification_timeout", unformalized_invariants)
+            return unknown_table_result("verification_timeout", unformalized_invariants)
         t = mr["transform"]
         t_idx = axis_ids.index(t["axis"])
         for mr_idx, (full_key, src) in enumerate(legal_winners.items()):
             if (mr_idx & 15) == 0 and time.monotonic() > deadline:
-                return unknown_result("verification_timeout", unformalized_invariants)
+                return unknown_table_result("verification_timeout", unformalized_invariants)
             if src["keys"][t["axis"]] != t["from_key"]:
                 continue
             if not condition_matches(mr["scope_parsed"], src["keys"]):
@@ -1549,53 +1772,65 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
                 ):
                     violated = True
             if violated and len(metamorphic_violations) < MAX_UNCACHED_EXAMPLES:
-                metamorphic_violations.append({
+                entry = {
                     "metamorphic_id": mr["id"],
                     "source_input": src["raw"],
                     "transformed_input": dst["raw"],
                     "source_expected": src_exp,
                     "transformed_expected": dst_exp,
-                })
+                }
+                if table_id is not None:
+                    entry["table_id"] = table_id
+                metamorphic_violations.append(entry)
 
     dead_rules = []
     for r_idx, r in enumerate(active_rules):
         if (r_idx & 15) == 0 and time.monotonic() > deadline:
-            return unknown_result("verification_timeout", unformalized_invariants)
+            return unknown_table_result("verification_timeout", unformalized_invariants)
         if rule_effective[r["id"]] == 0:
-            dead_rules.append({
+            entry = {
                 "rule_id": r["id"],
                 "matched_legal_count": rule_matched_legal[r["id"]],
                 "effective_matches": rule_effective[r["id"]],
-            })
+            }
+            if table_id is not None:
+                entry["table_id"] = table_id
+            dead_rules.append(entry)
 
     dead_exclusions = []
     for e_idx, (eid, cnt) in enumerate(exclusion_hits.items()):
         if (e_idx & 15) == 0 and time.monotonic() > deadline:
-            return unknown_result("verification_timeout", unformalized_invariants)
+            return unknown_table_result("verification_timeout", unformalized_invariants)
         if cnt == 0:
             dead_exclusions.append(eid)
 
     vacuous_checks = []
     for v_idx, (iid, cnt) in enumerate(inv_checked.items()):
         if (v_idx & 15) == 0 and time.monotonic() > deadline:
-            return unknown_result("verification_timeout", unformalized_invariants)
+            return unknown_table_result("verification_timeout", unformalized_invariants)
         if cnt == 0:
-            vacuous_checks.append({
+            entry = {
                 "id": iid,
                 "kind": "invariant",
                 "checked_count": 0,
                 "disposition": "not_exercised_zero_applicable_inputs",
-            })
+            }
+            if table_id is not None:
+                entry["table_id"] = table_id
+            vacuous_checks.append(entry)
     for v_idx, (mid, cnt) in enumerate(mr_checked.items()):
         if (v_idx & 15) == 0 and time.monotonic() > deadline:
-            return unknown_result("verification_timeout", unformalized_invariants)
+            return unknown_table_result("verification_timeout", unformalized_invariants)
         if cnt == 0:
-            vacuous_checks.append({
+            entry = {
                 "id": mid,
                 "kind": "metamorphic_relation",
                 "checked_count": 0,
                 "disposition": "not_exercised_zero_applicable_inputs",
-            })
+            }
+            if table_id is not None:
+                entry["table_id"] = table_id
+            vacuous_checks.append(entry)
 
     empty_legal = legal_count == 0
     coverage_rate = round(covered_count / legal_count, 4) if legal_count > 0 else 0.0
@@ -1636,8 +1871,170 @@ def evaluate_g2(contract, *, max_combinations, timeout_seconds):
         "empty_legal_domain": empty_legal,
     }
     if time.monotonic() > deadline:
-        return unknown_result("verification_timeout", unformalized_invariants)
+        return unknown_table_result("verification_timeout", unformalized_invariants)
     return result
+
+
+def evaluate_g2(contract, *, max_combinations, timeout_seconds):
+    require_int(max_combinations, "max_combinations", minimum=1)
+    timeout_seconds = require_timeout_seconds(timeout_seconds, "timeout_seconds")
+
+    per_table_domains = []
+    for table in contract["tables"]:
+        dom_size = 1
+        for axis in table["axes"]:
+            dom_size *= len(axis["values"])
+        per_table_domains.append({"table_id": table["id"], "total_domain_size": dom_size})
+    total_domain_size = sum(d["total_domain_size"] for d in per_table_domains)
+
+    base_metrics = {
+        "total_domain_size": total_domain_size,
+        "excluded_combinations": 0,
+        "legal_domain_size": 0,
+        "covered_combinations": 0,
+        "rule_coverage_rate": None,
+    }
+
+    def unknown_result(reason, unformalized=()):
+        return {
+            "status": "UNKNOWN",
+            "indeterminate_reason": reason,
+            "metrics": base_metrics,
+            "per_table_domains": per_table_domains,
+            "uncovered_count": 0,
+            "uncovered_combinations": [],
+            "uncovered_axes_summary": {},
+            "rule_conflicts": [],
+            "invariant_violations": [],
+            "metamorphic_violations": [],
+            "dead_or_shadowed_rules": [],
+            "dead_exclusions": [],
+            "unformalized_invariants": list(unformalized),
+            "formal_check_counts": {"invariants": {}, "metamorphic_relations": {}},
+            "vacuous_checks": [],
+            "empty_legal_domain": False,
+        }
+
+    if total_domain_size > max_combinations:
+        return unknown_result("domain_exceeds_max_combinations")
+
+    if timeout_seconds <= 0:
+        return unknown_result("verification_timeout")
+
+    deadline = time.monotonic() + timeout_seconds
+    if not contract["factored"]:
+        result = evaluate_g2_table(contract["tables"][0], deadline=deadline, table_id=None)
+        result["per_table_domains"] = per_table_domains
+        return result
+
+    top_unformalized = [
+        inv["id"] for inv in contract["top_invariants"]
+        if inv["decision"]["status"] != "REJECTED"
+    ] + [
+        mr["id"] for mr in contract["top_metamorphic_relations"]
+        if mr["decision"]["status"] != "REJECTED"
+    ]
+    all_unformalized = [
+        inv["id"] for inv in contract["invariants"]
+        if inv["decision"]["status"] != "REJECTED" and inv["assert_expected"] is None
+    ] + [
+        mr["id"] for mr in contract["metamorphic_relations"]
+        if mr["decision"]["status"] != "REJECTED" and mr["transform"] is None
+    ]
+
+    excluded_count = 0
+    legal_count = 0
+    covered_count = 0
+    uncovered_count = 0
+    uncovered_examples = []
+    uncovered_axes_summary = {}
+    rule_conflicts = []
+    invariant_violations = []
+    metamorphic_violations = []
+    dead_rules = []
+    dead_exclusions = []
+    unformalized_invariants = []
+    inv_checked = {}
+    mr_checked = {}
+    vacuous_checks = []
+    empty_legal = False
+    any_failed = False
+    table_summaries = []
+
+    for table in contract["tables"]:
+        tr = evaluate_g2_table(table, deadline=deadline, table_id=table["id"])
+        if tr["status"] == "UNKNOWN":
+            return unknown_result(tr["indeterminate_reason"], all_unformalized)
+
+        tm = tr["metrics"]
+        excluded_count += tm["excluded_combinations"]
+        legal_count += tm["legal_domain_size"]
+        covered_count += tm["covered_combinations"]
+        uncovered_count += tr["uncovered_count"]
+        uncovered_examples = (uncovered_examples + tr["uncovered_combinations"])[:MAX_UNCACHED_EXAMPLES]
+        uncovered_axes_summary.update(tr["uncovered_axes_summary"])
+        rule_conflicts = (rule_conflicts + tr["rule_conflicts"])[:MAX_UNCACHED_EXAMPLES]
+        invariant_violations = (invariant_violations + tr["invariant_violations"])[:MAX_UNCACHED_EXAMPLES]
+        metamorphic_violations = (metamorphic_violations + tr["metamorphic_violations"])[:MAX_UNCACHED_EXAMPLES]
+        dead_rules.extend(tr["dead_or_shadowed_rules"])
+        dead_exclusions.extend(tr["dead_exclusions"])
+        unformalized_invariants.extend(tr["unformalized_invariants"])
+        inv_checked.update(tr["formal_check_counts"]["invariants"])
+        mr_checked.update(tr["formal_check_counts"]["metamorphic_relations"])
+        vacuous_checks.extend(tr["vacuous_checks"])
+        empty_legal = empty_legal or tr["empty_legal_domain"]
+        any_failed = any_failed or (tr["status"] == "FAIL")
+
+        active_table_rules = sum(1 for r in table["rules"] if r["decision"]["status"] != "REJECTED")
+        table_summaries.append({
+            "table_id": table["id"],
+            "status": tr["status"],
+            "total_domain_size": tm["total_domain_size"],
+            "excluded_combinations": tm["excluded_combinations"],
+            "legal_domain_size": tm["legal_domain_size"],
+            "covered_combinations": tm["covered_combinations"],
+            "rule_coverage_rate": tm["rule_coverage_rate"],
+            "active_rule_count": active_table_rules,
+            "uncovered_count": tr["uncovered_count"],
+            "rule_conflict_count": len(tr["rule_conflicts"]),
+            "invariant_violation_count": len(tr["invariant_violations"]),
+            "metamorphic_violation_count": len(tr["metamorphic_violations"]),
+            "dead_or_shadowed_rule_count": len(tr["dead_or_shadowed_rules"]),
+        })
+
+    unformalized_invariants.extend(top_unformalized)
+    if time.monotonic() > deadline:
+        return unknown_result("verification_timeout", all_unformalized)
+
+    coverage_rate = round(covered_count / legal_count, 4) if legal_count > 0 else 0.0
+    return {
+        "status": "FAIL" if any_failed else "PASS",
+        "indeterminate_reason": None,
+        "metrics": {
+            "total_domain_size": total_domain_size,
+            "excluded_combinations": excluded_count,
+            "legal_domain_size": legal_count,
+            "covered_combinations": covered_count,
+            "rule_coverage_rate": coverage_rate,
+        },
+        "per_table_domains": per_table_domains,
+        "table_summaries": table_summaries,
+        "uncovered_count": uncovered_count,
+        "uncovered_combinations": uncovered_examples,
+        "uncovered_axes_summary": uncovered_axes_summary,
+        "rule_conflicts": rule_conflicts,
+        "invariant_violations": invariant_violations,
+        "metamorphic_violations": metamorphic_violations,
+        "dead_or_shadowed_rules": dead_rules,
+        "dead_exclusions": dead_exclusions,
+        "unformalized_invariants": unformalized_invariants,
+        "formal_check_counts": {
+            "invariants": inv_checked,
+            "metamorphic_relations": mr_checked,
+        },
+        "vacuous_checks": vacuous_checks,
+        "empty_legal_domain": empty_legal,
+    }
 
 
 def evaluate_g4(contract, *, require_frozen, prerequisite_gates_pass):
@@ -1679,7 +2076,14 @@ def evaluate_g4(contract, *, require_frozen, prerequisite_gates_pass):
     }
 
 
-def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=100000, timeout_seconds=10.0):
+def evaluate_contract(
+    raw_bytes,
+    *,
+    require_frozen=False,
+    max_combinations=100000,
+    timeout_seconds=10.0,
+    strict_complexity=False,
+):
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
     contract = parse_and_validate_contract(raw_bytes)
 
@@ -1759,8 +2163,15 @@ def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=10000
         if r["risk"] == "HIGH" and r["id"] not in authorized_ids:
             unauth_high += 1
 
+    contract_bytes = len(raw_bytes)
+    total_dom = g2["metrics"]["total_domain_size"]
+    excl_dom = g2["metrics"]["excluded_combinations"]
+    exclusion_ratio = round(excl_dom / total_dom, 4) if total_dom > 0 else 0.0
+
     metrics = {
         **g2["metrics"],
+        "contract_bytes": contract_bytes,
+        "exclusion_ratio": exclusion_ratio,
         "active_rule_count": len(active_rules),
         "rejected_rule_count": len(contract["rules"]) - len(active_rules),
         "confirmed_rule_count": confirmed_count,
@@ -1769,6 +2180,8 @@ def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=10000
         "unauthorized_high_risk_count": unauth_high,
         "verification_counts": verif_counts,
     }
+    if contract["factored"]:
+        metrics["table_count"] = len(contract["tables"])
 
     warnings = []
     if g2["dead_exclusions"]:
@@ -1777,6 +2190,63 @@ def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=10000
         warnings.append({"unformalized_invariants": g2["unformalized_invariants"]})
     if g2["vacuous_checks"]:
         warnings.append({"vacuous_checks": g2["vacuous_checks"]})
+
+    complexity_warnings = []
+    if (
+        g2_status != "UNKNOWN"
+        and total_dom >= COMPLEXITY_MIN_DOMAIN_FOR_EXCLUSION_WARN
+        and exclusion_ratio > COMPLEXITY_MAX_EXCLUSION_RATIO
+    ):
+        complexity_warnings.append({
+            "complexity_warning": "high_exclusion_ratio",
+            "exclusion_ratio": exclusion_ratio,
+            "total_domain_size": total_dom,
+            "legal_domain_size": g2["metrics"]["legal_domain_size"],
+            "recommendation": (
+                "Contract excludes >70% of its Cartesian domain; factor disjoint sub-decisions "
+                "into tables[] to eliminate cross-node state explosion."
+            ),
+        })
+    if contract_bytes > COMPLEXITY_MAX_CONTRACT_BYTES:
+        complexity_warnings.append({
+            "complexity_warning": "oversized_contract_bytes",
+            "contract_bytes": contract_bytes,
+            "limit_bytes": COMPLEXITY_MAX_CONTRACT_BYTES,
+            "recommendation": (
+                "Contract exceeds 24 KB; factor into tables[], limit contract rules to semantic "
+                "decision points (Delta Contract), and use executable oracle/PBT for numeric/combinatorial verification."
+            ),
+        })
+    if len(active_rules) > COMPLEXITY_MAX_ACTIVE_RULES:
+        complexity_warnings.append({
+            "complexity_warning": "high_rule_count",
+            "active_rule_count": len(active_rules),
+            "recommended_max": COMPLEXITY_MAX_ACTIVE_RULES,
+            "recommendation": (
+                "More than 30 active rules in one contract; split into focused tables[] or scope "
+                "to high-risk/ambiguous semantic decisions only."
+            ),
+        })
+    oversized_tables = [
+        d for d in g2.get("per_table_domains", [])
+        if d["total_domain_size"] > COMPLEXITY_MAX_TABLE_DOMAIN
+    ]
+    if oversized_tables:
+        complexity_warnings.append({
+            "complexity_warning": "large_table_domain",
+            "tables": oversized_tables,
+            "recommended_max": COMPLEXITY_MAX_TABLE_DOMAIN,
+            "recommendation": (
+                "Single decision table domain exceeds 2,000 combinations; split orthogonal "
+                "sub-decisions into tables[] or keep semantic contract thin with executable oracle/PBT."
+            ),
+        })
+    warnings.extend(complexity_warnings)
+
+    if strict_complexity and complexity_warnings and overall_status == "PASS":
+        overall_status = "FAIL"
+        recommended_action = "factor_contract"
+        exit_code = 1
 
     planned_targets = {tid for vp in contract["verification_plan"] for tid in vp["targets"]}
     required_targets = sorted(
@@ -1793,6 +2263,22 @@ def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=10000
         | {inv["id"] for inv in contract["invariants"] if inv["decision"]["status"] != "REJECTED"}
         | {mr["id"] for mr in contract["metamorphic_relations"] if mr["decision"]["status"] != "REJECTED"}
     )
+
+    g2_findings = {
+        "indeterminate_reason": g2["indeterminate_reason"],
+        "empty_legal_domain": g2["empty_legal_domain"],
+        "uncovered_count": g2["uncovered_count"],
+        "uncovered_combinations": g2["uncovered_combinations"],
+        "uncovered_axes_summary": g2["uncovered_axes_summary"],
+        "rule_conflicts": g2["rule_conflicts"],
+        "invariant_violations": g2["invariant_violations"],
+        "metamorphic_violations": g2["metamorphic_violations"],
+        "dead_or_shadowed_rules": g2["dead_or_shadowed_rules"],
+        "formal_check_counts": g2["formal_check_counts"],
+        "vacuous_checks": g2["vacuous_checks"],
+    }
+    if contract["factored"] and "table_summaries" in g2:
+        g2_findings["tables"] = g2["table_summaries"]
 
     report = {
         "contract_id": contract["contract_id"],
@@ -1812,19 +2298,7 @@ def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=10000
         "g1_failures": g0_g1["g1_failures"],
         "grill_me_questions": g0_g1["grill_me_questions"],
         "verification_pass_without_authority": g0_g1["verification_pass_without_authority"],
-        "g2_findings": {
-            "indeterminate_reason": g2["indeterminate_reason"],
-            "empty_legal_domain": g2["empty_legal_domain"],
-            "uncovered_count": g2["uncovered_count"],
-            "uncovered_combinations": g2["uncovered_combinations"],
-            "uncovered_axes_summary": g2["uncovered_axes_summary"],
-            "rule_conflicts": g2["rule_conflicts"],
-            "invariant_violations": g2["invariant_violations"],
-            "metamorphic_violations": g2["metamorphic_violations"],
-            "dead_or_shadowed_rules": g2["dead_or_shadowed_rules"],
-            "formal_check_counts": g2["formal_check_counts"],
-            "vacuous_checks": g2["vacuous_checks"],
-        },
+        "g2_findings": g2_findings,
         "g4_findings": {
             "missing_verification_targets": g4["missing_verification_targets"],
             "freeze_errors": g4["freeze_errors"],
@@ -1843,7 +2317,7 @@ def evaluate_contract(raw_bytes, *, require_frozen=False, max_combinations=10000
 
 
 def semantic_rule_snapshot(rule):
-    return {
+    snap = {
         "requirement_refs": rule["requirement_refs"],
         "when": rule["when_raw"],
         "expected": rule["expected"],
@@ -1855,6 +2329,9 @@ def semantic_rule_snapshot(rule):
         "combine_mode": rule["combine_mode"],
         "verification_test_refs": rule["verification"]["test_refs"],
     }
+    if rule.get("table_id") is not None:
+        snap["table_id"] = rule["table_id"]
+    return snap
 
 
 def semantic_item_snapshot(item, *, include_inv=False, include_mr=False):
@@ -1866,6 +2343,8 @@ def semantic_item_snapshot(item, *, include_inv=False, include_mr=False):
         "risk": item["risk"],
         "verification_test_refs": item["verification"]["test_refs"],
     }
+    if item.get("table_id") is not None:
+        snap["table_id"] = item["table_id"]
     if include_inv:
         snap["scope"] = item["scope_raw"]
         snap["exception_when"] = item["exception_when_raw"]
@@ -1926,31 +2405,77 @@ def diff_contracts(old_bytes, new_bytes):
         and old["contract_version"] == new["contract_version"]
     )
 
-    old_axes_obj = {a["id"]: a for a in old["axes"]}
-    new_axes_obj = {a["id"]: a for a in new["axes"]}
+    either_factored = old["factored"] or new["factored"]
+    structure_changed = old["factored"] != new["factored"]
+    old_table_ids = [t["id"] for t in old["tables"]] if old["factored"] else []
+    new_table_ids = [t["id"] for t in new["tables"]] if new["factored"] else []
+    tables_added = sorted(set(new_table_ids) - set(old_table_ids))
+    tables_removed = sorted(set(old_table_ids) - set(new_table_ids))
+
+    if either_factored:
+        old_axes_obj = {
+            (t["id"] if old["factored"] else None, a["id"]): a
+            for t in old["tables"]
+            for a in t["axes"]
+        }
+        new_axes_obj = {
+            (t["id"] if new["factored"] else None, a["id"]): a
+            for t in new["tables"]
+            for a in t["axes"]
+        }
+        fmt_axis_key = lambda k: f"{k[0]}.{k[1]}" if k[0] is not None else k[1]
+    else:
+        old_axes_obj = {a["id"]: a for a in old["axes"]}
+        new_axes_obj = {a["id"]: a for a in new["axes"]}
+        fmt_axis_key = lambda k: k
+
     old_axes = {aid: [canonical_key(v) for v in ax["values"]] for aid, ax in old_axes_obj.items()}
     new_axes = {aid: [canonical_key(v) for v in ax["values"]] for aid, ax in new_axes_obj.items()}
 
-    axes_added = sorted(set(new_axes) - set(old_axes))
-    axes_removed = sorted(set(old_axes) - set(new_axes))
-    axes_domain_changed = sorted(
+    axes_added_keys = set(new_axes) - set(old_axes)
+    axes_removed_keys = set(old_axes) - set(new_axes)
+    axes_domain_changed_keys = {
         aid for aid in (set(old_axes) & set(new_axes))
         if old_axes[aid] != new_axes[aid]
-    )
-    axes_metadata_changed = sorted(
+    }
+    axes_metadata_changed_keys = {
         aid for aid in (set(old_axes_obj) & set(new_axes_obj))
         if canonical_key(axis_metadata_snapshot(old_axes_obj[aid]))
         != canonical_key(axis_metadata_snapshot(new_axes_obj[aid]))
-    )
+    }
+    axes_added = sorted(fmt_axis_key(k) for k in axes_added_keys)
+    axes_removed = sorted(fmt_axis_key(k) for k in axes_removed_keys)
+    axes_domain_changed = sorted(fmt_axis_key(k) for k in axes_domain_changed_keys)
+    axes_metadata_changed = sorted(fmt_axis_key(k) for k in axes_metadata_changed_keys)
 
-    old_excls = {
-        e["id"]: (canonical_key(e["when_raw"]), e["reason"], e["evidence_refs"])
-        for e in old["exclusions"]
-    }
-    new_excls = {
-        e["id"]: (canonical_key(e["when_raw"]), e["reason"], e["evidence_refs"])
-        for e in new["exclusions"]
-    }
+    if either_factored:
+        old_excls = {
+            (t["id"] if old["factored"] else None, e["id"]): (
+                canonical_key(e["when_raw"]),
+                e["reason"],
+                e["evidence_refs"],
+            )
+            for t in old["tables"]
+            for e in t["exclusions"]
+        }
+        new_excls = {
+            (t["id"] if new["factored"] else None, e["id"]): (
+                canonical_key(e["when_raw"]),
+                e["reason"],
+                e["evidence_refs"],
+            )
+            for t in new["tables"]
+            for e in t["exclusions"]
+        }
+    else:
+        old_excls = {
+            e["id"]: (canonical_key(e["when_raw"]), e["reason"], e["evidence_refs"])
+            for e in old["exclusions"]
+        }
+        new_excls = {
+            e["id"]: (canonical_key(e["when_raw"]), e["reason"], e["evidence_refs"])
+            for e in new["exclusions"]
+        }
     exclusions_changed = old_excls != new_excls
 
     old_reqs = {r["id"]: canonical_key(r) for r in old["requirements"]}
@@ -2017,7 +2542,10 @@ def diff_contracts(old_bytes, new_bytes):
                     vp_invalidated_tests.update(vp_obj.get("test_refs", []))
 
     full_triggers = bool(
-        axes_added
+        structure_changed
+        or tables_added
+        or tables_removed
+        or axes_added
         or axes_removed
         or axes_domain_changed
         or axes_metadata_changed
@@ -2044,6 +2572,8 @@ def diff_contracts(old_bytes, new_bytes):
         ]
         for sr in seed_rules:
             for cand in old["rules"] + new["rules"]:
+                if cand["table_id"] != sr["table_id"]:
+                    continue
                 if cand["id"] not in seed_rule_ids and conditions_overlap(sr["when_parsed"], cand["when_parsed"]):
                     overlapping_rule_ids.add(cand["id"])
 
@@ -2054,10 +2584,16 @@ def diff_contracts(old_bytes, new_bytes):
             new_rules[rid] for rid in seed_rule_ids if rid in new_rules
         ]
         for inv in old["invariants"] + new["invariants"]:
-            if any(conditions_overlap(sr["when_parsed"], inv["scope_parsed"]) for sr in seed_rules):
+            if any(
+                sr["table_id"] == inv["table_id"] and conditions_overlap(sr["when_parsed"], inv["scope_parsed"])
+                for sr in seed_rules
+            ):
                 affected_targets.add(inv["id"])
         for mr in old["metamorphic_relations"] + new["metamorphic_relations"]:
-            if any(mr_overlaps_condition(sr["when_parsed"], mr) for sr in seed_rules):
+            if any(
+                sr["table_id"] == mr["table_id"] and mr_overlaps_condition(sr["when_parsed"], mr)
+                for sr in seed_rules
+            ):
                 affected_targets.add(mr["id"])
 
     if full_triggers:
@@ -2114,6 +2650,37 @@ def diff_contracts(old_bytes, new_bytes):
         "invalidated_test_refs": sorted(invalidated_tests),
         "reverification_scope": reverification_scope,
     }
+    if either_factored:
+        affected_table_ids = set(tables_added) | set(tables_removed)
+        if structure_changed:
+            affected_table_ids.update(old_table_ids)
+            affected_table_ids.update(new_table_ids)
+        for k in (
+            axes_added_keys | axes_removed_keys | axes_domain_changed_keys | axes_metadata_changed_keys
+        ):
+            if k[0] is not None:
+                affected_table_ids.add(k[0])
+        for k in (set(old_excls) ^ set(new_excls)) | {
+            ek for ek in (set(old_excls) & set(new_excls)) if old_excls[ek] != new_excls[ek]
+        }:
+            if k[0] is not None:
+                affected_table_ids.add(k[0])
+        target_tables = {}
+        for src in (old, new):
+            for group in (src["rules"], src["invariants"], src["metamorphic_relations"]):
+                for item in group:
+                    if item.get("table_id") is not None:
+                        target_tables.setdefault(item["id"], set()).add(item["table_id"])
+        for tid in affected_targets:
+            affected_table_ids.update(target_tables.get(tid, ()))
+        if requirements_changed or conflict_requires_full:
+            affected_table_ids.update(old_table_ids)
+            affected_table_ids.update(new_table_ids)
+        report.update({
+            "tables_added": tables_added,
+            "tables_removed": tables_removed,
+            "affected_table_ids": sorted(affected_table_ids),
+        })
     return (1 if frozen_version_violation else 0), report
 
 
@@ -2125,67 +2692,44 @@ def md_escape(value):
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def render_markdown(raw_bytes):
-    exit_code, report = evaluate_contract(raw_bytes)
-    contract = parse_and_validate_contract(raw_bytes)
-
-    lines = [
-        f"# Decision Contract: {contract['contract_id']} (`{contract['contract_version']}`)",
-        "",
-        f"- **Frozen**: `{contract['frozen']}`",
-        f"- **SHA-256**: `{report['decision_contract_sha256']}`",
-        f"- **Gate Summary**: `G0={report['gates']['G0']}`, `G1={report['gates']['G1']}`, "
-        f"`G2={report['gates']['G2']}`, `G4={report['gates']['G4']}` (`{report['overall_status']}`)",
-        "",
-        "## Requirement Register",
-        "",
-        "| ID | Source | Authority | Version | Scope | Text |",
-        "| --- | --- | --- | --- | --- | --- |",
-    ]
-    for req in contract["requirements"]:
-        lines.append(
-            f"| `{md_escape(req['id'])}` | {md_escape(req['source'])} | "
-            f"{md_escape(req.get('authority', '-'))} | {md_escape(req.get('version', '-'))} | "
-            f"{md_escape(req.get('scope', '-'))} | {md_escape(req['text'])} |"
-        )
-
+def render_table_markdown(lines, table, *, h_axes, h_exclusions, h_rules, h_invariants, h_mrs):
     lines.extend([
         "",
-        "## Decision Axes",
+        h_axes,
         "",
         "| Axis ID | Values | Dependencies | Evidence Refs |",
         "| --- | --- | --- | --- |",
     ])
-    for axis in contract["axes"]:
+    for axis in table["axes"]:
         vals = ", ".join(f"`{md_escape(v)}`" for v in axis["values"])
         deps = md_escape(axis.get("dependencies", "-"))
         refs = ", ".join(axis.get("evidence_refs", [])) or "-"
         lines.append(f"| `{md_escape(axis['id'])}` | {vals} | {deps} | {md_escape(refs)} |")
 
-    if contract["exclusions"]:
+    if table["exclusions"]:
         lines.extend([
             "",
-            "## Excluded / Unreachable Combinations",
+            h_exclusions,
             "",
             "| Exclusion ID | When | Reason | Evidence Refs |",
             "| --- | --- | --- | --- |",
         ])
-        for exc in contract["exclusions"]:
+        for exc in table["exclusions"]:
             lines.append(
                 f"| `{md_escape(exc['id'])}` | `{md_escape(exc['when_raw'])}` | "
                 f"{md_escape(exc['reason'])} | {md_escape(', '.join(exc['evidence_refs']))} |"
             )
 
-    axis_ids = [a["id"] for a in contract["axes"]]
+    axis_ids = [a["id"] for a in table["axes"]]
     header_cols = ["Rule ID", "Prio", *axis_ids, "Expected", "Effects", "Evidence", "Decision", "Risk", "Verification"]
     lines.extend([
         "",
-        "## Decision Table",
+        h_rules,
         "",
         "| " + " | ".join(header_cols) + " |",
         "| " + " | ".join(["---"] * len(header_cols)) + " |",
     ])
-    for rule in contract["rules"]:
+    for rule in table["rules"]:
         exp_str = (
             "UNKNOWN"
             if rule["expected"]["status"] == "UNKNOWN"
@@ -2209,33 +2753,120 @@ def render_markdown(raw_bytes):
         ]
         lines.append("| " + " | ".join(row) + " |")
 
-    if contract["invariants"]:
+    if table["invariants"]:
         lines.extend([
             "",
-            "## Invariant Table",
+            h_invariants,
             "",
             "| ID | Description | Decision | Risk |",
             "| --- | --- | --- | --- |",
         ])
-        for inv in contract["invariants"]:
+        for inv in table["invariants"]:
             lines.append(
                 f"| `{md_escape(inv['id'])}` | {md_escape(inv['description'])} | "
                 f"{inv['decision']['status']} | {inv['risk']} |"
             )
 
-    if contract["metamorphic_relations"]:
+    if table["metamorphic_relations"]:
         lines.extend([
             "",
-            "## Metamorphic Relations",
+            h_mrs,
             "",
             "| ID | Description | Relation | Decision | Risk |",
             "| --- | --- | --- | --- | --- |",
         ])
-        for mr in contract["metamorphic_relations"]:
+        for mr in table["metamorphic_relations"]:
             lines.append(
                 f"| `{md_escape(mr['id'])}` | {md_escape(mr['description'])} | "
                 f"{md_escape(mr.get('relation') or 'informal')} | {mr['decision']['status']} | {mr['risk']} |"
             )
+
+
+def render_markdown(raw_bytes):
+    exit_code, report = evaluate_contract(raw_bytes)
+    contract = parse_and_validate_contract(raw_bytes)
+
+    lines = [
+        f"# Decision Contract: {contract['contract_id']} (`{contract['contract_version']}`)",
+        "",
+        f"- **Frozen**: `{contract['frozen']}`",
+        f"- **SHA-256**: `{report['decision_contract_sha256']}`",
+    ]
+    if contract["factored"]:
+        lines.append(f"- **Tables**: {len(contract['tables'])}")
+    lines.extend([
+        f"- **Gate Summary**: `G0={report['gates']['G0']}`, `G1={report['gates']['G1']}`, "
+        f"`G2={report['gates']['G2']}`, `G4={report['gates']['G4']}` (`{report['overall_status']}`)",
+        f"- **Complexity**: domain={report['metrics']['total_domain_size']}, "
+        f"legal={report['metrics']['legal_domain_size']}, "
+        f"exclusion_ratio={report['metrics']['exclusion_ratio']}, "
+        f"bytes={report['metrics']['contract_bytes']}",
+        "",
+        "## Requirement Register",
+        "",
+        "| ID | Source | Authority | Version | Scope | Text |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ])
+    for req in contract["requirements"]:
+        lines.append(
+            f"| `{md_escape(req['id'])}` | {md_escape(req['source'])} | "
+            f"{md_escape(req.get('authority', '-'))} | {md_escape(req.get('version', '-'))} | "
+            f"{md_escape(req.get('scope', '-'))} | {md_escape(req['text'])} |"
+        )
+
+    if contract["factored"]:
+        for table in contract["tables"]:
+            title = f"## Table: `{md_escape(table['id'])}`"
+            if table.get("name"):
+                title += f" ({md_escape(table['name'])})"
+            lines.extend(["", title])
+            if table.get("description"):
+                lines.extend(["", md_escape(table["description"])])
+            render_table_markdown(
+                lines,
+                table,
+                h_axes="### Axes",
+                h_exclusions="### Excluded / Unreachable Combinations",
+                h_rules="### Decision Table",
+                h_invariants="### Invariants",
+                h_mrs="### Metamorphic Relations",
+            )
+        if contract["top_invariants"]:
+            lines.extend([
+                "",
+                "## Cross-Table Invariants",
+                "",
+                "| ID | Description | Decision | Risk |",
+                "| --- | --- | --- | --- |",
+            ])
+            for inv in contract["top_invariants"]:
+                lines.append(
+                    f"| `{md_escape(inv['id'])}` | {md_escape(inv['description'])} | "
+                    f"{inv['decision']['status']} | {inv['risk']} |"
+                )
+        if contract["top_metamorphic_relations"]:
+            lines.extend([
+                "",
+                "## Cross-Table Metamorphic Relations",
+                "",
+                "| ID | Description | Relation | Decision | Risk |",
+                "| --- | --- | --- | --- | --- |",
+            ])
+            for mr in contract["top_metamorphic_relations"]:
+                lines.append(
+                    f"| `{md_escape(mr['id'])}` | {md_escape(mr['description'])} | "
+                    f"{md_escape(mr.get('relation') or 'informal')} | {mr['decision']['status']} | {mr['risk']} |"
+                )
+    else:
+        render_table_markdown(
+            lines,
+            contract["tables"][0],
+            h_axes="## Decision Axes",
+            h_exclusions="## Excluded / Unreachable Combinations",
+            h_rules="## Decision Table",
+            h_invariants="## Invariant Table",
+            h_mrs="## Metamorphic Relations",
+        )
 
     if contract["conflicts"]:
         lines.extend([
@@ -2300,6 +2931,11 @@ def build_parser():
     check_p.add_argument("--require-frozen", action="store_true", help="Require frozen=true for G4 PASS")
     check_p.add_argument("--max-combinations", type=int, default=100000)
     check_p.add_argument("--timeout-seconds", type=float, default=10.0)
+    check_p.add_argument(
+        "--strict-complexity",
+        action="store_true",
+        help="Fail PASS contracts that emit structural complexity warnings",
+    )
 
     diff_p = subparsers.add_parser("diff", help="Compare two decision contracts and compute re-verification scope")
     diff_p.add_argument("--old", required=True, type=Path, help="Path to prior decision contract JSON")
@@ -2323,6 +2959,7 @@ def main():
                 require_frozen=args.require_frozen,
                 max_combinations=args.max_combinations,
                 timeout_seconds=args.timeout_seconds,
+                strict_complexity=args.strict_complexity,
             )
             output = dumps_json(report)
             print(output)
