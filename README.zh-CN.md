@@ -282,7 +282,7 @@ sequenceDiagram
   1. 当前官方 `agy` 已登录账号若在部署者授权列表中，且目标 Gemini 池的**所有适用窗口**（如 `5h` 与 `weekly`）剩余额度均 `> 0` → **优先沿用**。
   2. 否则通过 Orca 托管账号（`orca account list --agent antigravity --json` / `orca account select --agent antigravity --account <account-id> --json`，或官方 `agy` CLI 账号选择器）按授权列表顺序切换至下一个所有适用窗口均 `> 0` 的账号，并在实际启动器上下文中新启官方 `agy` 重新核对账号与模型额度（`agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py ...`）。
   3. 若列表中所有授权账号均无可用额度 → 保留现场与未完成门禁，标记 `BLOCKED` 等待恢复。
-- **AGY ACP 传输与快照规范**（见 [AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)）：自管 `agy acp` 审查必须由驱动脚本直接通过子进程 stdio 管道拉起 `agy acp`（读取缓冲 `>= 16 MiB`，禁止 FIFO 或 shell 管道中转），`> 64 KB` 快照须拆分为有界顺序分页（每页 `<= 7–8 KB`、每轮一页、禁止并行工具调用）并同时核对精确页标记回执、`end_turn` 正式响应与协调方读取审计日志，使用同拓扑多页预检样本验证通道，并记录仅含 `phase`、`request_id` 等字段的脱敏帧元数据日志。
+- **AGY ACP 传输与快照规范**（见 [AGY ACP 传输与快照读取](.agents/skills/orca-redblue/references/agy-acp-transport.md)）：自管 `agy acp` 审查必须由驱动脚本直接通过子进程 stdio 管道拉起 `agy acp`（读取缓冲 `>= 16 MiB`，禁止 FIFO 或 shell 管道中转），将顺序分页读取与定向行区间 MCP 读取统一封顶在 **`<= 7 KB`（序列化 JSON UTF-8 `<= 7000` 字节）**（每轮一页/一块、禁止并行工具调用），并同时核对精确页/预载标记回执、`end_turn` 正式响应与协调方读取审计日志，按阶段单独配置超时上限，使用同拓扑零截断多页预检样本验证通道，并记录含 `phase`、`request_id`、`elapsed_s`、`timeout_kind` 的脱敏帧元数据日志。若去重与子系统切片后单模块仍超过 `120 KB`（`check_convergence.py preflight --snapshot-dir` 提示）或单轮推理过长，可通过 `review_shards` 按正交审计视角并行拆分为 `2–3` 个（上限 `4` 个）子审查并由脚本确定性合票。
 - **OpenAI API 异常恢复优先级**（见 [OpenAI API 异常恢复](.agents/skills/orca-redblue/references/formal-review.md#openai-api-exception-recovery)）：
   1. 任务使用 OpenAI API 遇额度耗尽、限流、连接中断或服务错误时，先对账已有回执与远端状态，确认原尝试已结束或隔离。
   2. 默认切回**原生 Codex**，在同一 Run、同一 Task 下通过新 Dispatch 接续，严格保持原有模型与推理档位。
