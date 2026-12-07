@@ -49,7 +49,13 @@ orca skills get orchestration
 orca orchestration worker-start --help
 ```
 
-Open an Orca Codex session in the target repository and select `orca-redblue` from the `$` skill picker. If a newly installed skill does not appear immediately, reopen the Codex session in that repository and check again. For first-time setup, send the following preflight request:
+Open an Orca Codex session in the target repository and select `orca-redblue` from the `$` skill picker. If a newly installed skill does not appear immediately, reopen the Codex session in that repository and check again. To initialize the project and then run preflight, send:
+
+```text
+$orca-redblue Initialize this repository, including the file-organization convention, and run a first-time deployment preflight.
+```
+
+Initialization adds missing, non-conflicting guidance to the repository's root `AGENTS.md`; see [Project Initialization](.agents/skills/orca-redblue/references/project-initialization.md). To inspect the installation without changing repository rules, request preflight alone:
 
 ```text
 $orca-redblue Please run a first-time deployment preflight in the current repository and report the skill path, tool/model configuration, and pending verification items.

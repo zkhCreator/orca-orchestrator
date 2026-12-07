@@ -49,7 +49,13 @@ orca skills get orchestration
 orca orchestration worker-start --help
 ```
 
-在目标仓库打开 Orca Codex 会话，从 `$` 技能选择器选中 `orca-redblue`。若刚安装的技能未出现，重开该仓库的 Codex 会话再检查。首次使用可发送以下预检请求。
+在目标仓库打开 Orca Codex 会话，从 `$` 技能选择器选中 `orca-redblue`。若刚安装的技能未出现，重开该仓库的 Codex 会话再检查。需要初始化项目并执行预检时，可发送：
+
+```text
+$orca-redblue 初始化当前仓库，包括文件组织与拆分约定，然后执行首次部署预检。
+```
+
+初始化会在仓库根目录的 `AGENTS.md` 中补充缺失且不冲突的规则，详见[项目初始化](.agents/skills/orca-redblue/references/project-initialization.md)。若只想检查安装而不修改项目规则，可单独请求预检：
 
 ```text
 $orca-redblue 请在当前仓库做首次部署预检，报告 Skill 路径、工具与模型配置以及待验证项。

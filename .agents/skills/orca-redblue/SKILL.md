@@ -25,7 +25,9 @@ Provide the reviewer with [Local Reviewer Spec](references/agents/local-reviewer
 
 When AGY Orchestrator is unavailable, an ordinary Local Review may go to a new independent read-only session, and using the same model as the implementer is permitted. If the user or repository mandates a specific reviewer, follow that mandate. State the actual reviewer and verification results upon delivery. Gemini reviews in the formal flow follow that flow's AGY recovery rules. Programmatic or self-managed `agy acp` sessions must follow [AGY ACP Transport](references/agy-acp-transport.md) (direct child-process stdio pipes without FIFO or shell-pipeline interposition, bounded paged snapshot reads, and sanitized frame-metadata tracing).
 
-## Preflight, Trial Run, and Resume
+## Project Initialization, Preflight, Trial Run, and Resume
+
+When asked to initialize `orca-redblue` for a target repository, follow [Project Initialization](references/project-initialization.md), including the file-organization convention. Initialization updates project rules as needed; a request for read-only preflight alone never does so.
 
 For first-time deployment preflight, full-flow validation in a temporary repository, and resuming an existing formal Run, start directly at [the corresponding entry](references/formal-review.md#intake-and-preflight). Resuming uses the original `run_id` and completed sign-off records, and may adopt [Convergence Control](references/convergence.md#authorized-convergence-override-on-resume) from the next incomplete gate forward when explicitly authorized by the user.
 
