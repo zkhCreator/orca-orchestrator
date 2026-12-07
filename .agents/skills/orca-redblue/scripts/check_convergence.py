@@ -11,6 +11,7 @@ import argparse
 from decimal import InvalidOperation
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -29,7 +30,7 @@ GROUPS = {
     "group1": ("gemini-red", "gemini-blue"),
     "group2": ("astra-red", "astra-blue"),
 }
-VERDICTS = frozenset({"PASS", "CHANGES_REQUIRED", "BLOCKED"})
+VERDICTS = frozenset({"PASS", "CHANGES_REQUIRED", "BLOCKED", "CONDITIONAL_PASS_PENDING_EVIDENCE"})
 SEVERITIES = frozenset({"P0", "P1", "P2", "P3"})
 BLOCKING_SEVERITIES = frozenset({"P0", "P1"})
 ADJUDICATIONS = frozenset({
@@ -74,6 +75,7 @@ STATE_OPTIONAL = frozenset({
     "open_semantic_questions",
     "test_contract_bound_decision_sha256",
     "rule_verification_evidence",
+    "supplemental_evidence_closures",
 })
 TEST_CONTRACT_LOCK_MODES = frozenset({"enforced", "scoped_lite", "legacy_v2_lite"})
 DISPUTE_STATUSES = frozenset({"open", "resolved_update_test", "resolved_fix_code"})
@@ -101,6 +103,7 @@ RECEIPT_ALLOWED = RECEIPT_REQUIRED | {
     "contract_sha256",
     "review_budget_exhausted",
     "unchecked_required_items",
+    "required_evidence_cases",
 }
 FINDING_ALLOWED = frozenset({
     "id",
@@ -125,6 +128,17 @@ DECISION_OPTIONS = (
     "split_scope",
     "abort_or_rearchitect",
 )
+EVIDENCE_CASE_STATUSES = frozenset({"MATCH", "MISMATCH", "UNVERIFIED"})
+CLOSURE_REQUIRED = frozenset({"candidate_id", "evidence_sha256", "cases"})
+CLOSURE_ALLOWED = CLOSURE_REQUIRED | {"contract_sha256"}
+CLOSURE_CASE_REQUIRED = frozenset({"case", "status"})
+CLOSURE_CASE_ALLOWED = CLOSURE_CASE_REQUIRED | {
+    "rule_ids",
+    "missing",
+    "mismatched",
+    "invalid_rule_ids",
+    "evidence_ref",
+}
 
 
 def require_nonempty_str(value, field):
@@ -275,6 +289,16 @@ def classify_receipt(
     else:
         unchecked_required_items = []
 
+    raw_req_cases = raw_receipt.get("required_evidence_cases")
+    if raw_req_cases is not None:
+        required_evidence_cases = require_nonempty_str_list(
+            raw_req_cases, "receipt.required_evidence_cases"
+        )
+        if len(set(required_evidence_cases)) != len(required_evidence_cases):
+            raise ValueError("receipt.required_evidence_cases must not contain duplicates")
+    else:
+        required_evidence_cases = []
+
     raw_findings = raw_receipt.get("findings", [])
     if not isinstance(raw_findings, list):
         raise ValueError("receipt.findings must be a list")
@@ -283,6 +307,20 @@ def classify_receipt(
     for raw_finding in raw_findings:
         bucket, item = validate_finding(raw_finding, role, verdict, shard_id=shard_id)
         buckets[bucket].append(item)
+
+    if verdict != "CONDITIONAL_PASS_PENDING_EVIDENCE" and raw_req_cases is not None:
+        raise ValueError(
+            "receipt.required_evidence_cases is only allowed with verdict CONDITIONAL_PASS_PENDING_EVIDENCE"
+        )
+    if verdict == "CONDITIONAL_PASS_PENDING_EVIDENCE":
+        if not required_evidence_cases:
+            raise ValueError(
+                "CONDITIONAL_PASS_PENDING_EVIDENCE requires non-empty receipt.required_evidence_cases"
+            )
+        if buckets["blocking"] or buckets["pending"] or review_budget_exhausted or unchecked_required_items:
+            raise ValueError(
+                "CONDITIONAL_PASS_PENDING_EVIDENCE cannot carry blocking/pending findings or incomplete review coverage"
+            )
 
     stale_reason = None
     if candidate_id != expected_candidate_id:
@@ -317,6 +355,24 @@ def classify_receipt(
         return False, stale_entry
 
     incomplete = review_budget_exhausted or len(unchecked_required_items) > 0
+    if verdict == "CONDITIONAL_PASS_PENDING_EVIDENCE":
+        return True, {
+            "role": role,
+            "shard_id": shard_id,
+            "verdict": verdict,
+            "status": "conditional_pending_evidence",
+            "required_evidence_cases": required_evidence_cases,
+            "blocking": [],
+            "advisory": buckets["advisory"],
+            "pending": [],
+            "ruled_out": buckets["ruled_out"],
+            "unstructured_rejection": False,
+            "incomplete_coverage": False,
+            "review_budget_exhausted": False,
+            "unchecked_required_items": [],
+            "contract_version": contract_version,
+            "contract_sha256": contract_sha256,
+        }
     if verdict == "BLOCKED":
         return True, {
             "role": role,
@@ -441,6 +497,19 @@ def synthesize_sharded_role(role, declared_shards, shard_map):
         for sid in declared_shards
         if shard_map[sid]["incomplete_coverage"]
     }
+    evidence_gap_shards = {
+        sid: list(
+            shard_map[sid].get("missing_evidence_cases")
+            or shard_map[sid]["required_evidence_cases"]
+        )
+        for sid in declared_shards
+        if shard_map[sid]["status"] == "conditional_pending_evidence"
+    }
+    closed_evidence_cases = sorted({
+        cid
+        for s in received
+        for cid in s.get("closed_evidence_cases", [])
+    })
 
     if pending:
         status = "pending_verification"
@@ -448,14 +517,24 @@ def synthesize_sharded_role(role, declared_shards, shard_map):
         status = "changes_required"
     elif incomplete:
         status = "incomplete_coverage"
+    elif evidence_gap_shards:
+        status = "conditional_pending_evidence"
     elif all(s["status"] == "satisfied" for s in received):
         status = "satisfied"
+    elif any(s["status"] == "satisfied_evidence_closed" for s in received):
+        status = "satisfied_evidence_closed"
     else:
         status = "satisfied_non_blocking"
 
-    return True, {
+    verdict = "PASS"
+    if status in ("changes_required", "pending_verification"):
+        verdict = "CHANGES_REQUIRED"
+    elif status == "conditional_pending_evidence":
+        verdict = "CONDITIONAL_PASS_PENDING_EVIDENCE"
+
+    result = {
         "role": role,
-        "verdict": "CHANGES_REQUIRED" if status in ("changes_required", "pending_verification") else "PASS",
+        "verdict": verdict,
         "status": status,
         "blocking": blocking,
         "advisory": advisory,
@@ -468,6 +547,172 @@ def synthesize_sharded_role(role, declared_shards, shard_map):
         "incomplete_shards": incomplete_shards,
         "shard_statuses": shard_statuses,
     }
+    if evidence_gap_shards:
+        result["evidence_gap_shards"] = evidence_gap_shards
+        result["required_evidence_cases"] = sorted({
+            cid for cases in evidence_gap_shards.values() for cid in cases
+        })
+    if closed_evidence_cases:
+        result["closed_evidence_cases"] = closed_evidence_cases
+    return True, result
+
+
+def validate_supplemental_evidence_closures(raw_closures):
+    if raw_closures is None:
+        return []
+    if not isinstance(raw_closures, list):
+        raise ValueError("supplemental_evidence_closures must be a list")
+
+    validated = []
+    seen_cases = set()
+    for idx, raw_closure in enumerate(raw_closures):
+        prefix = f"supplemental_evidence_closures[{idx}]"
+        if (
+            not isinstance(raw_closure, dict)
+            or not CLOSURE_REQUIRED.issubset(raw_closure)
+            or (raw_closure.keys() - CLOSURE_ALLOWED)
+        ):
+            raise ValueError(f"{prefix} has missing required fields or unsupported fields")
+        cid = require_nonempty_str(raw_closure["candidate_id"], f"{prefix}.candidate_id")
+        evidence_sha256 = require_sha256_hex(
+            raw_closure["evidence_sha256"], f"{prefix}.evidence_sha256"
+        )
+        contract_sha256 = raw_closure.get("contract_sha256")
+        if contract_sha256 is not None:
+            contract_sha256 = require_sha256_hex(contract_sha256, f"{prefix}.contract_sha256")
+
+        raw_cases = raw_closure["cases"]
+        if not isinstance(raw_cases, list) or not raw_cases:
+            raise ValueError(f"{prefix}.cases must be a non-empty list")
+
+        parsed_cases = []
+        for cidx, raw_case in enumerate(raw_cases):
+            cprefix = f"{prefix}.cases[{cidx}]"
+            if (
+                not isinstance(raw_case, dict)
+                or not CLOSURE_CASE_REQUIRED.issubset(raw_case)
+                or (raw_case.keys() - CLOSURE_CASE_ALLOWED)
+            ):
+                raise ValueError(f"{cprefix} has missing required fields or unsupported fields")
+            case_id = require_nonempty_str(raw_case["case"], f"{cprefix}.case")
+            if case_id in seen_cases:
+                raise ValueError(f"Duplicate supplemental evidence case: {case_id}")
+            seen_cases.add(case_id)
+
+            status = require_nonempty_str(raw_case["status"], f"{cprefix}.status").upper()
+            if status not in EVIDENCE_CASE_STATUSES:
+                raise ValueError(f"{cprefix}.status unsupported: {raw_case['status']!r}")
+
+            parsed_case = {"case": case_id, "status": status}
+            for list_field in ("rule_ids", "missing", "mismatched", "invalid_rule_ids"):
+                if list_field in raw_case and raw_case[list_field] is not None:
+                    parsed_case[list_field] = require_nonempty_str_list(
+                        raw_case[list_field], f"{cprefix}.{list_field}"
+                    )
+            if "evidence_ref" in raw_case and raw_case["evidence_ref"] is not None:
+                parsed_case["evidence_ref"] = require_nonempty_str(
+                    raw_case["evidence_ref"], f"{cprefix}.evidence_ref"
+                )
+            if status == "MATCH" and any(
+                parsed_case.get(bad) for bad in ("missing", "mismatched", "invalid_rule_ids")
+            ):
+                raise ValueError(
+                    f"{cprefix} with status MATCH cannot carry missing, mismatched, or invalid_rule_ids"
+                )
+            parsed_cases.append(parsed_case)
+
+        entry = {
+            "candidate_id": cid,
+            "evidence_sha256": evidence_sha256,
+            "cases": parsed_cases,
+        }
+        if contract_sha256 is not None:
+            entry["contract_sha256"] = contract_sha256
+        validated.append(entry)
+    return validated
+
+
+def resolve_conditional_receipt(parsed_receipt, closure_by_case):
+    if parsed_receipt["status"] != "conditional_pending_evidence":
+        return parsed_receipt
+
+    req_cases = parsed_receipt["required_evidence_cases"]
+    matched = []
+    mismatched = []
+    missing_ids = []
+    for case_id in req_cases:
+        entry = closure_by_case.get(case_id)
+        if entry is None or entry["status"] == "UNVERIFIED":
+            missing_ids.append(case_id)
+        elif entry["status"] == "MISMATCH":
+            mismatched.append(entry)
+        else:
+            matched.append(entry)
+
+    resolved = dict(parsed_receipt)
+    if mismatched:
+        blocking = []
+        role = parsed_receipt["role"]
+        shard_id = parsed_receipt["shard_id"]
+        for entry in mismatched:
+            detail = (
+                f" (mismatched fields: {', '.join(entry['mismatched'])})"
+                if entry.get("mismatched")
+                else ""
+            )
+            finding = {
+                "role": role,
+                "id": f"evidence-mismatch:{entry['case']}",
+                "severity": "P1",
+                "adjudication": "confirmed_blocking",
+                "category": "implementation_defect",
+                "summary": f"Supplemental acceptance evidence mismatched for required case {entry['case']}{detail}",
+            }
+            if shard_id is not None:
+                finding["shard_id"] = shard_id
+            if entry.get("rule_ids"):
+                finding["rule_ids"] = list(entry["rule_ids"])
+            blocking.append(finding)
+        resolved.update(
+            verdict="CHANGES_REQUIRED",
+            status="changes_required",
+            blocking=blocking,
+            mismatched_evidence_cases=[entry["case"] for entry in mismatched],
+        )
+        if missing_ids:
+            resolved["missing_evidence_cases"] = missing_ids
+        return resolved
+
+    if missing_ids:
+        resolved["missing_evidence_cases"] = missing_ids
+        if matched:
+            resolved["closed_evidence_cases"] = [entry["case"] for entry in matched]
+        return resolved
+
+    resolved.update(
+        verdict="PASS",
+        status="satisfied_evidence_closed",
+        closed_evidence_cases=[entry["case"] for entry in matched],
+        closed_evidence_refs={entry["case"]: entry["evidence_sha256"] for entry in matched},
+    )
+    return resolved
+
+
+def summarize_role_statuses(active, partial_sharded):
+    deferred_followups = []
+    ruled_out_findings = []
+    role_statuses = {}
+    for role in CANONICAL_ROLES:
+        if role in active:
+            role_statuses[role] = active[role]["status"]
+            deferred_followups.extend(active[role]["advisory"])
+            ruled_out_findings.extend(active[role]["ruled_out"])
+        elif role in partial_sharded:
+            if partial_sharded[role]["received_count"] > 0:
+                role_statuses[role] = "waiting_shards"
+            deferred_followups.extend(partial_sharded[role]["advisory"])
+            ruled_out_findings.extend(partial_sharded[role]["ruled_out"])
+    return role_statuses, deferred_followups, ruled_out_findings
 
 
 def validate_semantic_questions(raw_questions):
@@ -738,6 +983,10 @@ def validate_state(raw_state, *, live_contract_report=None):
             "results": parsed_results,
         }
 
+    supplemental_evidence_closures = validate_supplemental_evidence_closures(
+        raw_state.get("supplemental_evidence_closures")
+    )
+
     expected_dc_sha = (
         live_contract_report["decision_contract_sha256"]
         if live_contract_report is not None
@@ -858,6 +1107,8 @@ def validate_state(raw_state, *, live_contract_report=None):
         "open_semantic_questions": open_semantic_questions,
         "test_contract_bound_decision_sha256": test_contract_bound_decision_sha256,
         "rule_verification_evidence": rule_verification_evidence,
+        "supplemental_evidence_closures": supplemental_evidence_closures,
+        "raw_sharded_receipts": sharded_receipts,
         "active_receipts": active_receipts,
         "stale_receipts": stale_receipts,
     }
@@ -1185,21 +1436,12 @@ def evaluate_state(state, live_contract_report=None):
     confirm_group = "group1" if primary_group == "group2" else "group2"
     review_scope = "full" if round_num == 1 else "delta"
 
-    active = state["active_receipts"]
-    partial_sharded = state["partial_sharded"]
-    deferred_followups = []
-    ruled_out_findings = []
-    role_statuses = {}
-    for role in CANONICAL_ROLES:
-        if role in active:
-            role_statuses[role] = active[role]["status"]
-            deferred_followups.extend(active[role]["advisory"])
-            ruled_out_findings.extend(active[role]["ruled_out"])
-        elif role in partial_sharded:
-            if partial_sharded[role]["received_count"] > 0:
-                role_statuses[role] = "waiting_shards"
-            deferred_followups.extend(partial_sharded[role]["advisory"])
-            ruled_out_findings.extend(partial_sharded[role]["ruled_out"])
+    active = dict(state["active_receipts"])
+    partial_sharded = dict(state["partial_sharded"])
+    shard_statuses_map = dict(state["shard_statuses"])
+    role_statuses, deferred_followups, ruled_out_findings = summarize_role_statuses(
+        active, partial_sharded
+    )
 
     report = {
         "stage": state["stage"],
@@ -1217,7 +1459,7 @@ def evaluate_state(state, live_contract_report=None):
         "ruled_out_findings": ruled_out_findings,
     }
     if state["review_shards"]:
-        report["shard_statuses"] = state["shard_statuses"]
+        report["shard_statuses"] = shard_statuses_map
     if state["slice_id"] is not None:
         report["slice_id"] = state["slice_id"]
     if live_contract_report is not None:
@@ -1310,6 +1552,77 @@ def evaluate_state(state, live_contract_report=None):
                 report["incomplete_verification_rule_ids"] = rve_details["incomplete_verification_rule_ids"]
             return 1, report
         report["verified_decision_contract"] = verified_dc
+
+    closures = state.get("supplemental_evidence_closures", [])
+    if closures:
+        verified_dc_ref = report.get("verified_decision_contract")
+        active_dc_sha = (
+            verified_dc_ref.get("decision_contract_sha256")
+            if verified_dc_ref
+            else (
+                live_contract_report["decision_contract_sha256"]
+                if live_contract_report is not None
+                else state["decision_contract_sha256"]
+            )
+        )
+        stale_closure_errors = []
+        closure_by_case = {}
+        for closure in closures:
+            if closure["candidate_id"] != state["candidate_id"]:
+                if "supplemental_evidence_stale_candidate" not in stale_closure_errors:
+                    stale_closure_errors.append("supplemental_evidence_stale_candidate")
+            if active_dc_sha is not None and closure.get("contract_sha256") != active_dc_sha:
+                if "supplemental_evidence_stale_contract" not in stale_closure_errors:
+                    stale_closure_errors.append("supplemental_evidence_stale_contract")
+            for case_entry in closure["cases"]:
+                closure_by_case[case_entry["case"]] = {
+                    **case_entry,
+                    "evidence_sha256": closure["evidence_sha256"],
+                }
+        if stale_closure_errors:
+            report.update(
+                action="hold_prerequisite",
+                missing_prerequisites=stale_closure_errors,
+            )
+            return 1, report
+
+        for role, parsed in list(active.items()):
+            if role not in state["review_shards"]:
+                active[role] = resolve_conditional_receipt(parsed, closure_by_case)
+
+        for role, declared_shards in state["review_shards"].items():
+            resolved_shard_map = {
+                sid: resolve_conditional_receipt(parsed, closure_by_case)
+                for sid, parsed in state["raw_sharded_receipts"][role].items()
+            }
+            complete, synthesized = synthesize_sharded_role(role, declared_shards, resolved_shard_map)
+            shard_statuses_map[role] = synthesized["shard_statuses"]
+            if complete:
+                active[role] = synthesized
+                partial_sharded.pop(role, None)
+            else:
+                active.pop(role, None)
+                partial_sharded[role] = synthesized
+
+        role_statuses, deferred_followups, ruled_out_findings = summarize_role_statuses(
+            active, partial_sharded
+        )
+        report["role_statuses"] = role_statuses
+        report["deferred_followups"] = deferred_followups
+        report["ruled_out_findings"] = ruled_out_findings
+        if state["review_shards"]:
+            report["shard_statuses"] = shard_statuses_map
+        closed_evidence_gaps = {
+            role: active[role]["closed_evidence_cases"]
+            for role in CANONICAL_ROLES
+            if (
+                role in active
+                and active[role]["status"] == "satisfied_evidence_closed"
+                and active[role].get("closed_evidence_cases")
+            )
+        }
+        if closed_evidence_gaps:
+            report["closed_evidence_gaps"] = closed_evidence_gaps
 
     missing_prereqs = missing_invariant_prerequisites(
         state,
@@ -1458,6 +1771,31 @@ def evaluate_state(state, live_contract_report=None):
                 report.update(triage)
             return 0, report
 
+        evidence_gap_roles = [
+            r for r in roles if active[r]["status"] == "conditional_pending_evidence"
+        ]
+        if evidence_gap_roles:
+            report.update(
+                action="hold_evidence_gap",
+                active_group=group_name,
+                evidence_gap_roles=evidence_gap_roles,
+                missing_evidence_cases={
+                    r: list(
+                        active[r].get("missing_evidence_cases")
+                        or active[r].get("required_evidence_cases", [])
+                    )
+                    for r in evidence_gap_roles
+                },
+            )
+            evidence_gap_shards = {
+                r: active[r]["evidence_gap_shards"]
+                for r in evidence_gap_roles
+                if active[r].get("evidence_gap_shards")
+            }
+            if evidence_gap_shards:
+                report["evidence_gap_shards"] = evidence_gap_shards
+            return 1, report
+
     report["action"] = "advance_gate"
     return 0, report
 
@@ -1496,6 +1834,7 @@ def run_preflight(args):
     min_free_mib = (
         args.min_free_mib if args.min_free_mib is not None else (5120 if args.container_tests else 2048)
     )
+    snapshot_budget_kb = getattr(args, "snapshot_budget_kb", 48)
     for label, val, minimum in (
         ("--min-free-mib", min_free_mib, 1),
         ("--max-inline-kb", args.max_inline_kb, 1),
@@ -1503,6 +1842,7 @@ def run_preflight(args):
         ("--split-files", args.split_files, 1),
         ("--split-lines", args.split_lines, 1),
         ("--split-subsystems", args.split_subsystems, 1),
+        ("--snapshot-budget-kb", snapshot_budget_kb, 1),
     ):
         require_int(val, label, minimum=minimum)
     if args.subsystems is not None:
@@ -1552,6 +1892,7 @@ def run_preflight(args):
         snap_root = args.snapshot_dir.resolve()
         snapshot_bytes = 0
         snapshot_files = 0
+        snapshot_basenames = set()
         for dirpath, dirnames, filenames in os.walk(snap_root, followlinks=False):
             dp = Path(dirpath)
             for dname in dirnames:
@@ -1577,16 +1918,40 @@ def run_preflight(args):
                 if fpath.is_file():
                     snapshot_bytes += fpath.stat().st_size
                     snapshot_files += 1
+                    snapshot_basenames.add(fname)
+        estimated_mcp_pages = math.ceil(snapshot_bytes / MAX_MCP_READ_BYTES) if snapshot_bytes else 0
+        duplicate_spec_artifacts = (
+            "invariant-spec.md" in snapshot_basenames
+            and bool(snapshot_basenames & {"decision-contract.json", "decision-contract.md"})
+        )
+        snapshot_budget_exceeded = snapshot_bytes > snapshot_budget_kb * 1024
         orthogonal_sharding_recommended = snapshot_bytes > args.split_patch_kb * 1024
         report.update(
             snapshot_bytes=snapshot_bytes,
             snapshot_kb=round(snapshot_bytes / 1024, 2),
             snapshot_files=snapshot_files,
             mcp_read_limit_bytes=MAX_MCP_READ_BYTES,
+            estimated_mcp_pages=estimated_mcp_pages,
+            snapshot_budget_kb=snapshot_budget_kb,
+            snapshot_budget_exceeded=snapshot_budget_exceeded,
+            duplicate_spec_artifacts=duplicate_spec_artifacts,
             orthogonal_sharding_recommended=orthogonal_sharding_recommended,
         )
+        if duplicate_spec_artifacts:
+            warnings.append("duplicate_spec_artifacts")
+        if snapshot_budget_exceeded:
+            warnings.append("snapshot_budget_exceeded")
         if orthogonal_sharding_recommended:
             warnings.append("orthogonal_sharding_recommended")
+
+    decision_contract = getattr(args, "decision_contract", None)
+    if decision_contract is not None:
+        _, dc_report = evaluate_contract(decision_contract.read_bytes(), require_frozen=False)
+        report["decision_contract_metrics"] = dc_report["metrics"]
+        dc_warnings = list(dc_report.get("warnings", []))
+        if dc_warnings:
+            report["decision_contract_warnings"] = dc_warnings
+            warnings.append("decision_contract_complexity_warnings")
 
     decomposition_recommended = bool(split_triggers)
     if decomposition_recommended:
@@ -1702,6 +2067,18 @@ def build_parser():
         type=Path,
         default=None,
         help="Optional read-only review snapshot directory to measure for MCP limits and orthogonal sharding",
+    )
+    pre_parser.add_argument(
+        "--snapshot-budget-kb",
+        type=int,
+        default=48,
+        help="Maximum recommended total snapshot size in KiB before flagging snapshot_budget_exceeded",
+    )
+    pre_parser.add_argument(
+        "--decision-contract",
+        type=Path,
+        default=None,
+        help="Optional decision contract JSON to inspect for complexity smell warnings",
     )
     pre_parser.add_argument(
         "--container-tests",

@@ -10,14 +10,14 @@ Main runs this procedure before dispatching official Gemini reviews for plans or
 4. In the exact same launcher and account context as the actual Worker, verify the account identity, target model, and quota from a freshly started official `agy` before sending the candidate. Verify account identity via the official TUI login header, target model via `agy models` or actual selection in a new ACP session, and quota via `agy usage --json` or `/usage` in the TUI. If the CLI still shows an old identity after switching, re-verify via the official CLI's existing identity picker or authorization entry. If binding that identity fails, record the outcome and check the remaining eligible accounts. Never export, move, or rewrite credential files to perform switching.
 5. Within the same round, record attempted accounts and failure reasons. When an account is freshly exhausted, re-read the list before selecting the next one. Retry the same account only when new authorization or quota data shows the failure reason has cleared. When all candidates are unavailable, preserve the candidate, incomplete gates, and verifiable recovery time in the original Run and mark `BLOCKED`. Network errors, review findings, and isolation failures are handled under their respective causes.
 
-Main can read current official quota using the checker bundled with the skill. The example below applies when the list shows both Gemini windows. Resolve the script path to Main's skill directory without granting extra file permissions to reviewers.
+Main can read current official quota using the checker bundled with the skill. The example below checks both Gemini windows against a `20%` pre-dispatch headroom floor to avoid mid-turn exhaustion on long or sharded reviews. Resolve the script path to Main's skill directory without granting extra file permissions to reviewers.
 
 ```sh
 set -o pipefail
-agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py --pool 'Gemini Models' --window 5h --window weekly
+agy usage --json | python3 .agents/skills/orca-redblue/scripts/agy_quota.py --pool 'Gemini Models' --window 5h --window weekly --min-remaining-fraction 0.20
 ```
 
-When `agy` exits cleanly, checker exit `0` means every applicable window in the target pool has balance, `1` means an exhausted window was found, and `2` means readings were insufficient to judge. Any `agy` query failure is treated as unknown. On older builds with text panels only, check the same windows in `/usage` and verify account identity separately. [Google Official Usage Docs](https://antigravity.google/docs/cli/commands/usage)
+When `agy` exits cleanly, checker exit `0` means every applicable window in the target pool meets `--min-remaining-fraction` (`0.0` checks `> 0`), `1` means an exhausted (`0`) or `low_quota` window was found (reporting `low_windows` and `lowest_reported_fraction`), and `2` means readings were insufficient or threshold arguments invalid. Any `agy` query failure is treated as unknown. On older builds with text panels only, check the same windows in `/usage` and verify account identity separately. [Google Official Usage Docs](https://antigravity.google/docs/cli/commands/usage)
 
 ## Restarting an Incomplete Gemini Review
 

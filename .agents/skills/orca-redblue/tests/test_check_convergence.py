@@ -2708,6 +2708,462 @@ class ConvergenceCLITests(unittest.TestCase):
         self.assertEqual(code_ss_rep["verified_prerequisites"]["spec_source"], "decision_contract")
         self.assertEqual(code_ss_rep["verified_prerequisites"]["decision_contract_sha256"], contract_sha)
 
+    def test_conditional_pass_pending_evidence_fast_closure_and_failsafes(self):
+        spec_sha = "1" * 64
+        matrix_sha = "2" * 64
+        ev_sha = "3" * 64
+        dc_sha = "4" * 64
+        other_dc_sha = "5" * 64
+
+        def cond_receipt(role, cases, *, cid="cand-1", shard_id=None, with_dc=True):
+            data = {
+                "role": role,
+                "candidate_id": cid,
+                "verdict": "CONDITIONAL_PASS_PENDING_EVIDENCE",
+                "required_evidence_cases": cases,
+                "findings": [{"id": "ADV-1", "severity": "P2", "summary": "minor note"}],
+            }
+            if shard_id is not None:
+                data["shard_id"] = shard_id
+            if with_dc:
+                data["contract_version"] = "1.0.0"
+                data["contract_sha256"] = dc_sha
+            return data
+
+        base_state = {
+            "stage": "code",
+            "candidate_id": "cand-1",
+            "round": 1,
+            "invariant_driven": True,
+            "invariant_spec_sha256": spec_sha,
+            "test_contract_lock_mode": "scoped_lite",
+            "matrix_evidence_sha256": matrix_sha,
+            "matrix_case_count": 12,
+            "decision_contract_sha256": dc_sha,
+            "decision_contract_verified_sha256": dc_sha,
+            "decision_contract_version": "1.0.0",
+            "decision_contract_check_status": "pass",
+            "decision_contract_frozen": True,
+            "decision_contract_verified_stage": "code",
+            "decision_contract_g4_status": "PASS",
+        }
+
+        def full_receipt(role, cid="cand-1", shard_id=None):
+            data = {
+                **receipt(role, cid),
+                "contract_version": "1.0.0",
+                "contract_sha256": dc_sha,
+            }
+            if shard_id is not None:
+                data["shard_id"] = shard_id
+            return data
+
+        # 1. Unresolved conditional receipt holds before dispatching Group 2
+        hold_rep = self.eval_json(
+            {
+                **base_state,
+                "receipts": [
+                    cond_receipt("gemini-red", ["C-1", "C-2"]),
+                    full_receipt("gemini-blue"),
+                ],
+            },
+            expected_exit=1,
+        )
+        self.assertEqual(hold_rep["action"], "hold_evidence_gap")
+        self.assertEqual(hold_rep["active_group"], "group1")
+        self.assertEqual(hold_rep["evidence_gap_roles"], ["gemini-red"])
+        self.assertEqual(hold_rep["missing_evidence_cases"], {"gemini-red": ["C-1", "C-2"]})
+        self.assertEqual(hold_rep["role_statuses"]["gemini-red"], "conditional_pending_evidence")
+
+        # 2. Partial / UNVERIFIED closure still holds with only remaining missing cases
+        partial_rep = self.eval_json(
+            {
+                **base_state,
+                "receipts": [
+                    cond_receipt("gemini-red", ["C-1", "C-2"]),
+                    full_receipt("gemini-blue"),
+                ],
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [
+                            {"case": "C-1", "status": "MATCH", "rule_ids": ["R-1"]},
+                            {"case": "C-2", "status": "UNVERIFIED", "missing": ["expected_out"]},
+                        ],
+                    }
+                ],
+            },
+            expected_exit=1,
+        )
+        self.assertEqual(partial_rep["action"], "hold_evidence_gap")
+        self.assertEqual(partial_rep["missing_evidence_cases"], {"gemini-red": ["C-2"]})
+
+        # 3. Full MATCH closure closes gemini-red cleanly and proceeds without re-running reviewer
+        closed_rep = self.eval_json(
+            {
+                **base_state,
+                "receipts": [
+                    cond_receipt("gemini-red", ["C-1", "C-2"]),
+                    full_receipt("gemini-blue"),
+                ],
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [
+                            {"case": "C-1", "status": "MATCH", "rule_ids": ["R-1"]},
+                            {"case": "C-2", "status": "MATCH", "rule_ids": ["R-2"]},
+                        ],
+                    }
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(closed_rep["action"], "wait_or_dispatch")
+        self.assertEqual(closed_rep["active_group"], "group2")
+        self.assertEqual(closed_rep["role_statuses"]["gemini-red"], "satisfied_evidence_closed")
+        self.assertEqual(closed_rep["closed_evidence_gaps"], {"gemini-red": ["C-1", "C-2"]})
+        self.assertEqual(len(closed_rep["deferred_followups"]), 1)
+
+        # 4. MISMATCH in closure escalates directly to implementation rework
+        mismatch_rep = self.eval_json(
+            {
+                **base_state,
+                "receipts": [
+                    cond_receipt("gemini-red", ["C-1", "C-2"]),
+                    full_receipt("gemini-blue"),
+                ],
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [
+                            {"case": "C-1", "status": "MATCH", "rule_ids": ["R-1"]},
+                            {
+                                "case": "C-2",
+                                "status": "MISMATCH",
+                                "rule_ids": ["R-2"],
+                                "mismatched": ["actual_value"],
+                            },
+                        ],
+                    }
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(mismatch_rep["action"], "rework")
+        self.assertEqual(mismatch_rep["rework_target"], "implementation")
+        self.assertEqual(mismatch_rep["affected_rule_ids"], ["R-2"])
+        self.assertEqual(mismatch_rep["blocking_count"], 1)
+        self.assertEqual(mismatch_rep["blocking_findings"][0]["id"], "evidence-mismatch:C-2")
+        self.assertEqual(mismatch_rep["blocking_findings"][0]["severity"], "P1")
+
+        # 5. Stale candidate or contract on closure fails closed via hold_prerequisite (exit 1)
+        stale_cand_rep = self.eval_json(
+            {
+                **base_state,
+                "receipts": [cond_receipt("gemini-red", ["C-1"]), full_receipt("gemini-blue")],
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-0",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [{"case": "C-1", "status": "MATCH"}],
+                    }
+                ],
+            },
+            expected_exit=1,
+        )
+        self.assertEqual(stale_cand_rep["action"], "hold_prerequisite")
+        self.assertEqual(stale_cand_rep["missing_prerequisites"], ["supplemental_evidence_stale_candidate"])
+
+        for bad_contract_sha in (None, other_dc_sha):
+            closure_obj = {
+                "candidate_id": "cand-1",
+                "evidence_sha256": ev_sha,
+                "cases": [{"case": "C-1", "status": "MATCH"}],
+            }
+            if bad_contract_sha is not None:
+                closure_obj["contract_sha256"] = bad_contract_sha
+            stale_dc_rep = self.eval_json(
+                {
+                    **base_state,
+                    "receipts": [cond_receipt("gemini-red", ["C-1"]), full_receipt("gemini-blue")],
+                    "supplemental_evidence_closures": [closure_obj],
+                },
+                expected_exit=1,
+            )
+            self.assertEqual(stale_dc_rep["action"], "hold_prerequisite")
+            self.assertEqual(stale_dc_rep["missing_prerequisites"], ["supplemental_evidence_stale_contract"])
+
+        # 6. Sharded role with one conditional shard holds, closes, or triggers rework cleanly
+        sharded_base = {
+            **base_state,
+            "review_shards": {"astra-red": ["s1", "s2"]},
+            "receipts": [
+                full_receipt("gemini-red"),
+                full_receipt("gemini-blue"),
+                full_receipt("astra-red", shard_id="s1"),
+                cond_receipt("astra-red", ["C-3"], shard_id="s2"),
+                full_receipt("astra-blue"),
+            ],
+        }
+        shard_hold = self.eval_json(sharded_base, expected_exit=1)
+        self.assertEqual(shard_hold["action"], "hold_evidence_gap")
+        self.assertEqual(shard_hold["evidence_gap_shards"], {"astra-red": {"s2": ["C-3"]}})
+
+        shard_closed = self.eval_json(
+            {
+                **sharded_base,
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [{"case": "C-3", "status": "MATCH", "rule_ids": ["R-3"]}],
+                    }
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(shard_closed["action"], "advance_gate")
+        self.assertEqual(shard_closed["role_statuses"]["astra-red"], "satisfied_evidence_closed")
+        self.assertEqual(shard_closed["closed_evidence_gaps"], {"astra-red": ["C-3"]})
+
+        shard_mismatch = self.eval_json(
+            {
+                **sharded_base,
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [{"case": "C-3", "status": "MISMATCH", "rule_ids": ["R-3"]}],
+                    }
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(shard_mismatch["action"], "rework")
+        self.assertEqual(shard_mismatch["blocking_findings"][0]["shard_id"], "s2")
+
+        # 7. Fail-closed schema validations (exit 2)
+        invalid_states = [
+            {
+                **base_state,
+                "receipts": [
+                    {
+                        "role": "gemini-red",
+                        "candidate_id": "cand-1",
+                        "verdict": "CONDITIONAL_PASS_PENDING_EVIDENCE",
+                        "contract_version": "1.0.0",
+                        "contract_sha256": dc_sha,
+                    }
+                ],
+            },
+            {
+                **base_state,
+                "receipts": [
+                    {
+                        "role": "gemini-red",
+                        "candidate_id": "cand-1",
+                        "verdict": "CONDITIONAL_PASS_PENDING_EVIDENCE",
+                        "required_evidence_cases": ["C-1"],
+                        "findings": [{"id": "B-1", "severity": "P1", "summary": "blocking"}],
+                        "contract_version": "1.0.0",
+                        "contract_sha256": dc_sha,
+                    }
+                ],
+            },
+            {
+                **base_state,
+                "receipts": [
+                    {
+                        "role": "gemini-red",
+                        "candidate_id": "cand-1",
+                        "verdict": "PASS",
+                        "required_evidence_cases": ["C-1"],
+                        "contract_version": "1.0.0",
+                        "contract_sha256": dc_sha,
+                    }
+                ],
+            },
+            {
+                **base_state,
+                "receipts": [cond_receipt("gemini-red", ["C-1"]), full_receipt("gemini-blue")],
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [{"case": "C-1", "status": "MATCH", "missing": ["field"]}],
+                    }
+                ],
+            },
+            {
+                **base_state,
+                "receipts": [cond_receipt("gemini-red", ["C-1"]), full_receipt("gemini-blue")],
+                "supplemental_evidence_closures": [
+                    {
+                        "candidate_id": "cand-1",
+                        "contract_sha256": dc_sha,
+                        "evidence_sha256": ev_sha,
+                        "cases": [
+                            {"case": "C-1", "status": "MATCH"},
+                            {"case": "C-1", "status": "MISMATCH"},
+                        ],
+                    }
+                ],
+            },
+        ]
+        for bad_state in invalid_states:
+            proc = self.run_evaluate(bad_state)
+            self.assertEqual(proc.returncode, 2, proc.stdout or proc.stderr)
+
+    def test_preflight_duplicate_spec_budget_and_contract_complexity(self):
+        snap_bloated = self.scratch / "snap_bloated"
+        snap_bloated.mkdir()
+        (snap_bloated / "invariant-spec.md").write_text("S" * 8000, encoding="utf-8")
+        (snap_bloated / "decision-contract.md").write_text("D" * 8000, encoding="utf-8")
+
+        bloated_contract = {
+            "contract_id": "bloated-preflight",
+            "contract_version": "1.0.0",
+            "frozen": False,
+            "requirements": [
+                {"id": "REQ-1", "source": "spec:1", "authority": "user", "text": "Gate."}
+            ],
+            "axes": [
+                {"id": "a", "values": [f"a{i}" for i in range(10)]},
+                {"id": "b", "values": [f"b{i}" for i in range(20)]},
+                {"id": "c", "values": [f"c{i}" for i in range(11)]},
+            ],
+            "exclusions": [
+                {
+                    "id": f"EX-{i}",
+                    "when": {"a": f"a{i}"},
+                    "reason": "excluded",
+                    "evidence_refs": ["spec:1"],
+                }
+                for i in range(1, 10)
+            ],
+            "rules": [
+                {
+                    "id": "R-0",
+                    "requirement_refs": ["REQ-1"],
+                    "when": {"a": "a0", "b": "*", "c": "*"},
+                    "expected": {"status": "DEFINED", "value": "ok"},
+                    "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:1"]},
+                    "decision": {"status": "CONFIRMED", "authority": "user"},
+                    "risk": "MEDIUM",
+                    "verification": {"status": "PASS", "test_refs": ["Tests::testR0"]},
+                }
+            ],
+            "verification_plan": [
+                {"id": "VP-1", "targets": ["R-0"], "mode": "automated", "test_refs": ["Tests"]}
+            ],
+        }
+        dc_file = snap_bloated / "decision-contract.json"
+        dc_file.write_text(json.dumps(bloated_contract), encoding="utf-8")
+
+        proc = self.run_preflight(
+            "--path",
+            str(REPO),
+            "--snapshot-dir",
+            str(snap_bloated),
+            "--snapshot-budget-kb",
+            "10",
+            "--decision-contract",
+            str(dc_file),
+            "--min-free-mib",
+            "1",
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr or proc.stdout)
+        rep = json.loads(proc.stdout)
+        self.assertTrue(rep["duplicate_spec_artifacts"])
+        self.assertTrue(rep["snapshot_budget_exceeded"])
+        self.assertGreaterEqual(rep["estimated_mcp_pages"], 3)
+        dc_warning_kinds = {
+            w["complexity_warning"]
+            for w in rep["decision_contract_warnings"]
+            if "complexity_warning" in w
+        }
+        self.assertIn("high_exclusion_ratio", dc_warning_kinds)
+        self.assertIn("large_table_domain", dc_warning_kinds)
+        for expected_warning in (
+            "duplicate_spec_artifacts",
+            "snapshot_budget_exceeded",
+            "decision_contract_complexity_warnings",
+        ):
+            self.assertIn(expected_warning, rep["warnings"])
+
+        # Clean single-source compact snapshot under budget returns 0 with empty warnings
+        snap_clean = self.scratch / "snap_clean"
+        snap_clean.mkdir()
+        compact_contract = {
+            "contract_id": "clean-preflight",
+            "contract_version": "1.0.0",
+            "frozen": False,
+            "requirements": [
+                {"id": "REQ-1", "source": "spec:1", "authority": "user", "text": "Gate."}
+            ],
+            "tables": [
+                {
+                    "id": "loader",
+                    "axes": [{"id": "state", "values": ["idle", "done"]}],
+                    "rules": [
+                        {
+                            "id": "L-1",
+                            "requirement_refs": ["REQ-1"],
+                            "when": {"state": "idle"},
+                            "expected": {"status": "DEFINED", "value": "wait"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:1"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "LOW",
+                            "verification": {"status": "PASS", "test_refs": ["Tests::testL1"]},
+                        },
+                        {
+                            "id": "L-2",
+                            "requirement_refs": ["REQ-1"],
+                            "when": {"state": "done"},
+                            "expected": {"status": "DEFINED", "value": "go"},
+                            "evidence": {"type": "USER_EXPLICIT", "refs": ["spec:1"]},
+                            "decision": {"status": "CONFIRMED", "authority": "user"},
+                            "risk": "LOW",
+                            "verification": {"status": "PASS", "test_refs": ["Tests::testL2"]},
+                        },
+                    ],
+                }
+            ],
+            "verification_plan": [
+                {"id": "VP-1", "targets": ["L-1", "L-2"], "mode": "automated", "test_refs": ["Tests"]}
+            ],
+        }
+        clean_dc = snap_clean / "decision-contract.json"
+        clean_dc.write_text(json.dumps(compact_contract), encoding="utf-8")
+
+        clean_proc = self.run_preflight(
+            "--path",
+            str(REPO),
+            "--snapshot-dir",
+            str(snap_clean),
+            "--snapshot-budget-kb",
+            "48",
+            "--decision-contract",
+            str(clean_dc),
+            "--min-free-mib",
+            "1",
+        )
+        self.assertEqual(clean_proc.returncode, 0, clean_proc.stderr or clean_proc.stdout)
+        clean_rep = json.loads(clean_proc.stdout)
+        self.assertFalse(clean_rep["duplicate_spec_artifacts"])
+        self.assertFalse(clean_rep["snapshot_budget_exceeded"])
+        self.assertEqual(clean_rep["warnings"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
