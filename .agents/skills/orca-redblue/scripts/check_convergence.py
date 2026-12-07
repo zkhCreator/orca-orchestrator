@@ -95,6 +95,7 @@ QUESTION_REQUIRED = frozenset({"id", "rule_ids", "question", "risk", "blocking"}
 QUESTION_RISKS = frozenset({"HIGH", "MEDIUM", "LOW"})
 SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
 MAX_MCP_READ_BYTES = 7000
+EFFECTIVE_MCP_BUNDLE_PAGE_BYTES = 6500
 RECEIPT_REQUIRED = frozenset({"role", "candidate_id", "verdict"})
 RECEIPT_ALLOWED = RECEIPT_REQUIRED | {
     "shard_id",
@@ -1835,6 +1836,7 @@ def run_preflight(args):
         args.min_free_mib if args.min_free_mib is not None else (5120 if args.container_tests else 2048)
     )
     snapshot_budget_kb = getattr(args, "snapshot_budget_kb", 48)
+    max_single_turn_pages = getattr(args, "max_single_turn_pages", 8)
     for label, val, minimum in (
         ("--min-free-mib", min_free_mib, 1),
         ("--max-inline-kb", args.max_inline_kb, 1),
@@ -1843,6 +1845,7 @@ def run_preflight(args):
         ("--split-lines", args.split_lines, 1),
         ("--split-subsystems", args.split_subsystems, 1),
         ("--snapshot-budget-kb", snapshot_budget_kb, 1),
+        ("--max-single-turn-pages", max_single_turn_pages, 1),
     ):
         require_int(val, label, minimum=minimum)
     if args.subsystems is not None:
@@ -1926,6 +1929,56 @@ def run_preflight(args):
         )
         snapshot_budget_exceeded = snapshot_bytes > snapshot_budget_kb * 1024
         orthogonal_sharding_recommended = snapshot_bytes > args.split_patch_kb * 1024
+        bundle_budget_exceeded = False
+        seq_path = snap_root / "sequence.json"
+        if seq_path.exists() or seq_path.is_symlink():
+            try:
+                seq_resolved = seq_path.resolve(strict=True)
+                seq_resolved.relative_to(snap_root)
+            except (OSError, ValueError) as exc:
+                raise ValueError("Snapshot sequence.json escapes directory or is unreadable") from exc
+            if not seq_resolved.is_file():
+                raise ValueError("Snapshot sequence.json must be a regular file")
+            raw_seq = read_json(seq_resolved.read_bytes())
+            if not isinstance(raw_seq, list):
+                raise ValueError("Snapshot sequence.json must be a JSON array")
+            bundle_bytes = 0
+            for entry in raw_seq:
+                if not isinstance(entry, str) or not entry.strip():
+                    raise ValueError("Snapshot sequence.json entries must be non-empty strings")
+                entry_rel = Path(entry)
+                if entry_rel.is_absolute() or ".." in entry_rel.parts:
+                    raise ValueError(f"Snapshot sequence entry escapes directory: {entry!r}")
+                entry_path = snap_root / entry_rel
+                try:
+                    entry_resolved = entry_path.resolve(strict=True)
+                    entry_resolved.relative_to(snap_root)
+                except (OSError, ValueError) as exc:
+                    raise ValueError(f"Snapshot sequence entry escapes directory or is missing: {entry!r}") from exc
+                if not entry_resolved.is_file():
+                    raise ValueError(f"Snapshot sequence entry is not a regular file: {entry!r}")
+                bundle_bytes += entry_resolved.stat().st_size
+            estimated_bundle_pages = (
+                math.ceil(bundle_bytes / EFFECTIVE_MCP_BUNDLE_PAGE_BYTES) if bundle_bytes else 0
+            )
+            bundle_budget_exceeded = (
+                bundle_bytes > snapshot_budget_kb * 1024
+                or estimated_bundle_pages > max_single_turn_pages
+            )
+            if bundle_budget_exceeded:
+                orthogonal_sharding_recommended = True
+            report.update(
+                bundle_files=len(raw_seq),
+                bundle_bytes=bundle_bytes,
+                bundle_kb=round(bundle_bytes / 1024, 2),
+                estimated_bundle_pages=estimated_bundle_pages,
+                max_single_turn_pages=max_single_turn_pages,
+                bundle_budget_exceeded=bundle_budget_exceeded,
+            )
+
+        needs_split_or_staging = (
+            orthogonal_sharding_recommended or snapshot_budget_exceeded or bundle_budget_exceeded
+        )
         report.update(
             snapshot_bytes=snapshot_bytes,
             snapshot_kb=round(snapshot_bytes / 1024, 2),
@@ -1936,11 +1989,23 @@ def run_preflight(args):
             snapshot_budget_exceeded=snapshot_budget_exceeded,
             duplicate_spec_artifacts=duplicate_spec_artifacts,
             orthogonal_sharding_recommended=orthogonal_sharding_recommended,
+            recommended_acp_execution={
+                "mode": "orthogonal_shards_or_staged_audit" if needs_split_or_staging else "single_turn",
+                "min_review_deadline_seconds": 1500,
+                "min_review_idle_seconds": 300,
+                "min_audit_deadline_seconds": 600,
+                "min_audit_idle_seconds": 240,
+                "min_staged_verdict_deadline_seconds": 300,
+                "inline_manifest_summary": True,
+                "verdict_allow_lookup": False,
+            },
         )
         if duplicate_spec_artifacts:
             warnings.append("duplicate_spec_artifacts")
         if snapshot_budget_exceeded:
             warnings.append("snapshot_budget_exceeded")
+        if bundle_budget_exceeded:
+            warnings.append("oversized_single_session_bundle")
         if orthogonal_sharding_recommended:
             warnings.append("orthogonal_sharding_recommended")
 
@@ -2073,6 +2138,12 @@ def build_parser():
         type=int,
         default=48,
         help="Maximum recommended total snapshot size in KiB before flagging snapshot_budget_exceeded",
+    )
+    pre_parser.add_argument(
+        "--max-single-turn-pages",
+        type=int,
+        default=8,
+        help="Maximum recommended bundled MCP pages for single-turn ACP verdicts before recommending sharding or staging",
     )
     pre_parser.add_argument(
         "--decision-contract",

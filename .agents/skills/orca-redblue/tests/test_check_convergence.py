@@ -3164,6 +3164,53 @@ class ConvergenceCLITests(unittest.TestCase):
         self.assertFalse(clean_rep["snapshot_budget_exceeded"])
         self.assertEqual(clean_rep["warnings"], [])
 
+    def test_preflight_single_session_bundle_budget_and_acp_recommendations(self):
+        compact_snap = self.scratch / "compact_bundle_snap"
+        compact_snap.mkdir()
+        (compact_snap / "manifest.json").write_text('{"candidate_id": "c_compact"}\n', encoding="utf-8")
+        (compact_snap / "sequence.json").write_text('["patch.diff"]\n', encoding="utf-8")
+        (compact_snap / "patch.diff").write_text("a" * (20 * 1024), encoding="utf-8")
+        compact_proc = self.run_preflight(
+            "--path", str(self.scratch), "--snapshot-dir", str(compact_snap), "--min-free-mib", "1"
+        )
+        self.assertEqual(compact_proc.returncode, 0, compact_proc.stderr or compact_proc.stdout)
+        compact_rep = json.loads(compact_proc.stdout)
+        self.assertFalse(compact_rep["bundle_budget_exceeded"])
+        self.assertFalse(compact_rep["orthogonal_sharding_recommended"])
+        self.assertEqual(compact_rep["recommended_acp_execution"]["mode"], "single_turn")
+        self.assertEqual(compact_rep["warnings"], [])
+
+        # Medium snapshot (~80 KB in sequence.json, < 120 KB total dir, > 8 pages) triggers bundle budget & sharding/staging
+        medium_snap = self.scratch / "medium_bundle_snap"
+        medium_snap.mkdir()
+        (medium_snap / "manifest.json").write_text('{"candidate_id": "c_med"}\n', encoding="utf-8")
+        (medium_snap / "sequence.json").write_text('["patch.diff"]\n', encoding="utf-8")
+        (medium_snap / "patch.diff").write_text("b" * (80 * 1024), encoding="utf-8")
+        medium_proc = self.run_preflight(
+            "--path", str(self.scratch), "--snapshot-dir", str(medium_snap), "--min-free-mib", "1"
+        )
+        self.assertEqual(medium_proc.returncode, 1, medium_proc.stderr or medium_proc.stdout)
+        medium_rep = json.loads(medium_proc.stdout)
+        self.assertTrue(medium_rep["bundle_budget_exceeded"])
+        self.assertTrue(medium_rep["orthogonal_sharding_recommended"])
+        self.assertGreater(medium_rep["estimated_bundle_pages"], 8)
+        self.assertIn("oversized_single_session_bundle", medium_rep["warnings"])
+        self.assertIn("orthogonal_sharding_recommended", medium_rep["warnings"])
+        self.assertEqual(medium_rep["recommended_acp_execution"]["mode"], "orthogonal_shards_or_staged_audit")
+        self.assertEqual(medium_rep["recommended_acp_execution"]["min_review_deadline_seconds"], 1500)
+
+        # Escaping entry in sequence.json fails closed with exit 2
+        outside_file = self.scratch / "secret.txt"
+        outside_file.write_text("secret", encoding="utf-8")
+        esc_seq_snap = self.scratch / "esc_seq_snap"
+        esc_seq_snap.mkdir()
+        (esc_seq_snap / "manifest.json").write_text('{"candidate_id": "c_esc"}\n', encoding="utf-8")
+        (esc_seq_snap / "sequence.json").write_text('["../secret.txt"]\n', encoding="utf-8")
+        esc_proc = self.run_preflight(
+            "--path", str(self.scratch), "--snapshot-dir", str(esc_seq_snap), "--min-free-mib", "1"
+        )
+        self.assertEqual(esc_proc.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -180,7 +180,8 @@ def prepare(output, run_id, task_ids, variant="defective"):
             "shard_view": settings["shard_id"] is not None,
             "shard_id": settings["shard_id"], "view_sha256": view_sha,
             "page_deadline_seconds": 180, "page_idle_seconds": 120,
-            "review_deadline_seconds": 600, "review_idle_seconds": 240,
+            "audit_deadline_seconds": 600, "audit_idle_seconds": 240,
+            "review_deadline_seconds": 1500, "review_idle_seconds": 300,
             "review_instruction": INSTRUCTION + "\n" + settings["scope"],
         }
         (lane_root / "config.json").write_text(json.dumps(config, indent=2) + "\n")

@@ -21,6 +21,8 @@ sys.path.insert(0, str(SCRIPTS))
 import prepare_shard_evaluation as evaluation
 import check_eval_ready as readiness
 import eval_environment
+import evaluate_shard_acp as driver
+import read_review_snapshot_mcp as mcp
 
 
 FAKE_ORCA = r'''#!/usr/bin/env python3
@@ -123,6 +125,210 @@ class EvaluationEnvironmentTests(unittest.TestCase):
             "HOME": "/synthetic/home", "PATH": "/usr/bin", "HTTP_PROXY": "http://127.0.0.1:1082",
         })
         self.assertIn("AWS_ACCESS_KEY_ID", source)
+
+
+FAKE_AGY_STAGED = r'''#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+args = sys.argv
+profile = Path.home() / args[args.index("--gemini-dir") + 1] / args[args.index("--app-data-dir") + 1]
+output_dir = profile.parent
+model_log = profile / "brain" / "fake-session" / ".system_generated" / "logs" / "transcript_full.jsonl"
+model_log.parent.mkdir(parents=True, exist_ok=True)
+trace_log = output_dir / "fake-agy-trace.jsonl"
+server = None
+config_state = {"model": "gemini-4-neon", "thought_level": "xhigh", "mode": "plan"}
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    request_id = request.get("id")
+    if method == "initialize":
+        result = {"agentInfo": {"name": "Antigravity ACP Server"}}
+    elif method == "session/new":
+        mcp = request["params"]["mcpServers"][0]
+        server = subprocess.Popen([mcp["command"], *mcp["args"]], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True)
+        result = {"sessionId": "fake-session", "configOptions": [
+            {"id": k, "currentValue": v} for k, v in config_state.items()]}
+    elif method == "session/set_config_option":
+        config_state[request["params"]["configId"]] = request["params"]["value"]
+        result = {"configOptions": [
+            {"id": k, "currentValue": v} for k, v in config_state.items()]}
+    elif method == "session/prompt":
+        prompt = request["params"]["prompt"][0]["text"]
+        budget = json.loads((output_dir / "lookup-budget.json").read_text())
+        page = re.search(r"page=(\d+)", prompt)
+        preload_match = re.search(r"Call read_frozen_text once with (\{.*?\})\. Keep", prompt)
+        if page:
+            call = {"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": "read_frozen_bundle", "arguments": {"page": int(page.group(1))}}}
+            server.stdin.write(json.dumps(call) + "\n")
+            server.stdin.flush()
+            reply = json.loads(server.stdout.readline())
+            text = reply["result"]["content"][0]["text"].splitlines()[0]
+            kind = f"page-{page.group(1)}"
+        elif preload_match:
+            req_args = json.loads(preload_match.group(1))
+            call = {"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {"name": "read_frozen_text", "arguments": req_args}}
+            server.stdin.write(json.dumps(call) + "\n")
+            server.stdin.flush()
+            reply = json.loads(server.stdout.readline())
+            assert "result" in reply, reply
+            text = re.search(r"PRELOAD-[0-9a-f]+", prompt).group(0)
+            kind = "preload"
+        elif "Use these exact signed identifiers: " in prompt:
+            binding = json.loads(prompt.rsplit("Use these exact signed identifiers: ", 1)[1])
+            model_log.write_text(json.dumps({
+                "source": "MODEL", "status": "DONE",
+                "model": f"{config_state['model']}-{config_state['thought_level']}",
+                "input_tokens": 20, "output_tokens": 8, "cache_read_tokens": 4,
+            }) + "\n")
+            text = json.dumps({**binding, "verdict": "PASS", "blocking_findings": [],
+                               "advisory_findings": [], "pending_runtime_checks": [],
+                               "evidence": ["staged fixture"], "review_budget_exhausted": False,
+                               "unchecked_required_items": []})
+            kind = "verdict"
+        else:
+            text = "Audit turn completed."
+            kind = "audit"
+        with trace_log.open("a") as stream:
+            stream.write(json.dumps({"kind": kind, "budget": budget, "prompt": prompt}) + "\n")
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update",
+                          "params": {"update": {"sessionUpdate": "agent_message_chunk",
+                                                "content": {"text": text}}}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    else:
+        raise SystemExit(3)
+    print(json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result}), flush=True)
+if server is not None:
+    server.stdin.close()
+    server.wait(timeout=5)
+'''
+
+
+class DriverPolicyHelpersTests(unittest.TestCase):
+    def test_resolve_deadlines_defaults_floors_and_validation(self):
+        small = driver.resolve_deadlines({}, bundle_pages=4, has_audit_steps=False)
+        self.assertEqual(small["review_deadline_seconds"], 1500)
+        self.assertEqual(small["review_idle_seconds"], 300)
+        self.assertFalse(small["floor_applied"])
+
+        large_mono = driver.resolve_deadlines(
+            {"review_deadline_seconds": 600, "review_idle_seconds": 120},
+            bundle_pages=18,
+            has_audit_steps=False,
+        )
+        self.assertEqual(large_mono["review_deadline_seconds"], 1200)
+        self.assertEqual(large_mono["review_idle_seconds"], 240)
+        self.assertTrue(large_mono["floor_applied"])
+
+        large_staged = driver.resolve_deadlines(
+            {
+                "audit_deadline_seconds": 210,
+                "audit_idle_seconds": 150,
+                "review_deadline_seconds": 175,
+                "review_idle_seconds": 135,
+            },
+            bundle_pages=18,
+            has_audit_steps=True,
+        )
+        self.assertEqual(large_staged["audit_deadline_seconds"], 360)
+        self.assertEqual(large_staged["audit_idle_seconds"], 180)
+        self.assertEqual(large_staged["review_deadline_seconds"], 300)
+        self.assertEqual(large_staged["review_idle_seconds"], 180)
+        self.assertTrue(large_staged["floor_applied"])
+
+        short_override = driver.resolve_deadlines(
+            {
+                "allow_short_deadline": True,
+                "review_deadline_seconds": 600,
+                "review_idle_seconds": 120,
+            },
+            bundle_pages=18,
+            has_audit_steps=False,
+        )
+        self.assertEqual(short_override["review_deadline_seconds"], 600)
+        self.assertEqual(short_override["review_idle_seconds"], 120)
+        self.assertFalse(short_override["floor_applied"])
+
+        for bad in ({"review_deadline_seconds": 0}, {"review_idle_seconds": -5}, {"page_deadline_seconds": True}):
+            with self.assertRaises(ValueError):
+                driver.resolve_deadlines(bad, bundle_pages=4, has_audit_steps=False)
+
+    def test_resolve_route_config(self):
+        self.assertEqual(
+            driver.resolve_route_config({}),
+            ("gemini-4-neon", "xhigh", "gemini-4-neon-xhigh"),
+        )
+        self.assertEqual(
+            driver.resolve_route_config({"thought_level": "high"}),
+            ("gemini-4-neon", "high", "gemini-4-neon-high"),
+        )
+        for bad_level in ("ultra", "", 123):
+            with self.assertRaises(ValueError):
+                driver.resolve_route_config({"thought_level": bad_level})
+
+    def test_build_manifest_summary_respects_shard_view_boundaries(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "eval"
+            tasks = {"baseline_task": "t1", "pricing_task": "t2", "delivery_task": "t3"}
+            metadata = evaluation.prepare(root, "run_test", tasks)
+            try:
+                pricing_snap = mcp.Snapshot(
+                    Path(metadata["lanes"]["pricing"]["snapshot"]),
+                    metadata["candidate_id"],
+                    shard_view=True,
+                )
+                encoded, inlined, unbundled = driver.build_manifest_summary(pricing_snap)
+                self.assertTrue(inlined)
+                self.assertEqual(unbundled, [])
+                summary = json.loads(encoded)
+                self.assertEqual(summary["shard_id"], "pricing")
+                self.assertIn("pricing.py", summary["allowed_files"])
+                self.assertIn("contracts.md", summary["allowed_files"])
+                self.assertNotIn("delivery.py", summary["allowed_files"])
+                self.assertNotIn("delivery-cases.md", summary["allowed_files"])
+            finally:
+                for snapshot in root.glob("*/snapshot"):
+                    os.chmod(snapshot, 0o700)
+
+    def test_should_allow_verdict_lookup_and_validate_receipt(self):
+        self.assertFalse(driver.should_allow_verdict_lookup({}, False, []))
+        self.assertTrue(driver.should_allow_verdict_lookup({}, False, ["extra.txt"]))
+        self.assertFalse(driver.should_allow_verdict_lookup({"verdict_allow_lookup": True}, True, ["extra.txt"]))
+        self.assertTrue(driver.should_allow_verdict_lookup({"verdict_allow_lookup": True}, False, []))
+        self.assertFalse(driver.should_allow_verdict_lookup({"verdict_allow_lookup": False}, False, ["extra.txt"]))
+
+        binding = {
+            "run_id": "run_1",
+            "task_id": "task_1",
+            "dispatch_id": "ctx_1",
+            "candidate_id": "sha256:abc",
+            "role": "gemini-red",
+        }
+        valid_cond = {
+            **binding,
+            "verdict": "CONDITIONAL_PASS_PENDING_EVIDENCE",
+            "review_budget_exhausted": False,
+            "unchecked_required_items": [],
+            "blocking_findings": [],
+            "advisory_findings": [],
+            "pending_runtime_checks": [],
+            "required_evidence_cases": ["case_1"],
+            "evidence": ["checked"],
+        }
+        driver.validate_receipt(valid_cond, binding)
+        with self.assertRaises(RuntimeError):
+            driver.validate_receipt({**valid_cond, "required_evidence_cases": []}, binding)
+        with self.assertRaises(RuntimeError):
+            driver.validate_receipt({**valid_cond, "blocking_findings": [{"severity": "P1"}]}, binding)
 
 
 @unittest.skipUnless(hasattr(termios, "TIOCSCTTY"), "requires a controlling pseudo-terminal")
@@ -358,6 +564,62 @@ class EvaluationDriverTests(unittest.TestCase):
                     process.kill()
                     process.wait(timeout=5)
                 os.close(master)
+                for snapshot in (root / "evaluation").glob("*/snapshot"):
+                    os.chmod(snapshot, 0o700)
+
+    def test_managed_worker_staged_audits_preloads_inline_manifest_and_thought_level(self):
+        with tempfile.TemporaryDirectory(dir=Path.home()) as temporary:
+            root = Path(temporary)
+            metadata, env = self.managed_fixture(root)
+            (root / "bin" / "agy").write_text(FAKE_AGY_STAGED)
+            (root / "bin" / "agy").chmod(0o755)
+            config_path = Path(metadata["lanes"]["baseline"]["config"])
+            config = json.loads(config_path.read_text())
+            config.update({
+                "source_candidate_id": "sha256:source123",
+                "thought_level": "high",
+                "preloads": [["pricing.py", 1, 5]],
+                "audit_steps": [
+                    "Audit 1 of 2: verify pricing invariants.",
+                    "Audit 2 of 2: verify delivery invariants.",
+                ],
+            })
+            config_path.write_text(json.dumps(config, indent=2) + "\n")
+            try:
+                result = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPTS / "evaluate_shard_acp.py"),
+                     str(config_path), "--managed-dispatch", "ctx_abc123"],
+                    env=env, capture_output=True, timeout=30,
+                )
+                output = root / "evaluation" / "baseline" / "output"
+                failure_detail = (output / "failure.json").read_text() if (output / "failure.json").is_file() else result.stderr.decode()
+                self.assertEqual(result.returncode, 0, failure_detail)
+                preloads = json.loads((output / "preload-progress.json").read_text())
+                self.assertEqual(preloads["count"], 1)
+                self.assertEqual(preloads["reads"][0]["name"], "pricing.py")
+                audit_lines = [json.loads(l) for l in (output / "structured-audit-progress.jsonl").read_text().splitlines()]
+                self.assertEqual([item["audit"] for item in audit_lines], [1, 2])
+                self.assertTrue(all(item["formal_end_turn"] for item in audit_lines))
+                route = json.loads((output / "route.json").read_text())
+                self.assertEqual(route["audit_steps_count"], 2)
+                self.assertTrue(route["manifest_inlined"])
+                self.assertFalse(route["verdict_lookup_enabled"])
+                self.assertEqual(route["thought_level"], "high")
+                self.assertEqual(route["model"], "gemini-4-neon-high")
+                receipt = json.loads((output / "receipt.txt").read_text())
+                self.assertEqual(receipt["source_candidate_id"], "sha256:source123")
+                self.assertTrue(json.loads((output / "delivery.json").read_text())["ok"])
+                traces = [json.loads(l) for l in (output / "fake-agy-trace.jsonl").read_text().splitlines()]
+                audit_traces = [t for t in traces if t["kind"] == "audit"]
+                verdict_traces = [t for t in traces if t["kind"] == "verdict"]
+                self.assertEqual(len(audit_traces), 2)
+                self.assertEqual(len(verdict_traces), 1)
+                self.assertIn("Inline frozen snapshot manifest summary", audit_traces[0]["prompt"])
+                self.assertEqual(audit_traces[0]["budget"]["remaining"], 0)
+                self.assertEqual(audit_traces[1]["budget"]["remaining"], 0)
+                self.assertEqual(verdict_traces[0]["budget"]["remaining"], 0)
+                self.assertIsNone(verdict_traces[0]["budget"]["tool"])
+            finally:
                 for snapshot in (root / "evaluation").glob("*/snapshot"):
                     os.chmod(snapshot, 0o700)
 

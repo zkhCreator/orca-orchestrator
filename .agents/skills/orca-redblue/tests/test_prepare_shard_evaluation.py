@@ -133,6 +133,22 @@ class PrepareShardEvaluationTests(unittest.TestCase):
                 for snapshot in (Path(temporary) / "clean").glob("*/snapshot"):
                     os.chmod(snapshot, 0o700)
 
+    def test_lane_configs_match_production_acp_deadline_defaults(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            tasks = {"baseline_task": "task_baseline", "pricing_task": "task_pricing",
+                     "delivery_task": "task_delivery"}
+            metadata = evaluation.prepare(Path(temporary) / "evaluation", "run_synthetic", tasks)
+            try:
+                for lane in metadata["lanes"].values():
+                    config = json.loads(Path(lane["config"]).read_text())
+                    self.assertEqual(config["review_deadline_seconds"], 1500)
+                    self.assertEqual(config["review_idle_seconds"], 300)
+                    self.assertEqual(config["audit_deadline_seconds"], 600)
+                    self.assertEqual(config["audit_idle_seconds"], 240)
+            finally:
+                for snapshot in (Path(temporary) / "evaluation").glob("*/snapshot"):
+                    os.chmod(snapshot, 0o700)
+
 
 if __name__ == "__main__":
     unittest.main()
