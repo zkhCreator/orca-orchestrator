@@ -2189,6 +2189,345 @@ class ConvergenceCLITests(unittest.TestCase):
         self.assertEqual(rve_abs_mix_rep["unknown_verification_rule_ids"], ["ABSENT"])
         self.assertEqual(rve_abs_mix_rep["incomplete_verification_rule_ids"], ["DT-03"])
 
+    def test_orthogonal_review_shards_pass_partial_and_gate_advance(self):
+        shards = ["numerics", "inputs-compat", "contract-matrix"]
+        # 0 shards received -> wait_or_dispatch includes gemini-red + next_dispatch_shards
+        empty_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [receipt("gemini-blue", "plan-1")],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(empty_rep["action"], "wait_or_dispatch")
+        self.assertEqual(empty_rep["next_dispatch_roles"], ["gemini-red"])
+        self.assertEqual(empty_rep["next_dispatch_shards"], {"gemini-red": shards})
+        self.assertEqual(empty_rep["shard_statuses"], {"gemini-red": {}})
+        self.assertEqual(empty_rep["role_statuses"], {"gemini-blue": "satisfied"})
+
+        # Partial shards (2 of 3) received -> waiting_shards, surfaces P2s, asks for missing shard only
+        partial_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {
+                        **receipt("gemini-red", "plan-1", findings=[{"id": "N-1", "severity": "P2", "summary": "nit"}]),
+                        "shard_id": "numerics",
+                    },
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "inputs-compat"},
+                    receipt("gemini-blue", "plan-1"),
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(partial_rep["action"], "wait_or_dispatch")
+        self.assertEqual(partial_rep["active_group"], "group1")
+        self.assertEqual(partial_rep["next_dispatch_roles"], ["gemini-red"])
+        self.assertEqual(partial_rep["next_dispatch_shards"], {"gemini-red": ["contract-matrix"]})
+        self.assertEqual(partial_rep["role_statuses"]["gemini-red"], "waiting_shards")
+        self.assertEqual(partial_rep["shard_statuses"]["gemini-red"], {"numerics": "satisfied", "inputs-compat": "satisfied"})
+        self.assertEqual(len(partial_rep["deferred_followups"]), 1)
+        self.assertEqual(partial_rep["deferred_followups"][0]["shard_id"], "numerics")
+
+        # All 3 shards PASS -> dispatches group2, then all 4 advance_gate
+        g1_done = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"Gemini Red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "numerics"},
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "inputs-compat"},
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "contract-matrix"},
+                    receipt("gemini-blue", "plan-1"),
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(g1_done["action"], "wait_or_dispatch")
+        self.assertEqual(g1_done["active_group"], "group2")
+        self.assertEqual(g1_done["role_statuses"]["gemini-red"], "satisfied")
+        self.assertEqual(
+            g1_done["shard_statuses"]["gemini-red"],
+            {"numerics": "satisfied", "inputs-compat": "satisfied", "contract-matrix": "satisfied"},
+        )
+
+        gate_pass = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "numerics"},
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "inputs-compat"},
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "contract-matrix"},
+                    receipt("gemini-blue", "plan-1"),
+                    receipt("astra-red", "plan-1"),
+                    receipt("astra-blue", "plan-1"),
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(gate_pass["action"], "advance_gate")
+
+    def test_orthogonal_review_shards_blocking_non_blocking_incomplete_and_stale(self):
+        shards = ["numerics", "inputs-compat"]
+
+        # Any single BLOCKED shard (even with sibling missing) -> immediate hold_blocked
+        blocked_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1", verdict="BLOCKED"), "shard_id": "inputs-compat"},
+                ],
+            },
+            expected_exit=1,
+        )
+        self.assertEqual(blocked_rep["action"], "hold_blocked")
+        self.assertEqual(blocked_rep["blocked_roles"], ["gemini-red"])
+        self.assertEqual(blocked_rep["blocked_shards"], {"gemini-red": ["inputs-compat"]})
+
+        # P1 in one shard -> rework preserving shard_id and triage_rework_target
+        rework_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "numerics"},
+                    {
+                        **receipt(
+                            "gemini-red",
+                            "plan-1",
+                            verdict="CHANGES_REQUIRED",
+                            findings=[{
+                                "id": "C-1",
+                                "severity": "P1",
+                                "category": "contract_defect",
+                                "rule_ids": ["I-04"],
+                                "summary": "missing precondition",
+                            }],
+                        ),
+                        "shard_id": "inputs-compat",
+                    },
+                    receipt("gemini-blue", "plan-1"),
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(rework_rep["action"], "rework")
+        self.assertEqual(rework_rep["rework_target"], "plan_and_contract")
+        self.assertEqual(rework_rep["affected_rule_ids"], ["I-04"])
+        self.assertEqual(rework_rep["blocking_findings"][0]["shard_id"], "inputs-compat")
+
+        # P2-only / ruled_out / downgraded_non_blocking in shard -> satisfied_non_blocking & advances
+        non_blocking_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "numerics"},
+                    {
+                        **receipt(
+                            "gemini-red",
+                            "plan-1",
+                            verdict="CHANGES_REQUIRED",
+                            findings=[
+                                {"id": "F-1", "severity": "P2", "summary": "nit"},
+                                {"id": "F-2", "severity": "P1", "adjudication": "ruled_out", "summary": "false positive"},
+                                {"id": "F-3", "severity": "P1", "adjudication": "downgraded_non_blocking", "summary": "minor"},
+                            ],
+                        ),
+                        "shard_id": "inputs-compat",
+                    },
+                    receipt("gemini-blue", "plan-1"),
+                    receipt("astra-red", "plan-1"),
+                    receipt("astra-blue", "plan-1"),
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(non_blocking_rep["action"], "advance_gate")
+        self.assertEqual(non_blocking_rep["role_statuses"]["gemini-red"], "satisfied_non_blocking")
+        self.assertEqual(len(non_blocking_rep["deferred_followups"]), 2)
+        self.assertEqual(len(non_blocking_rep["ruled_out_findings"]), 1)
+
+        # Incomplete coverage (budget exhausted + unchecked_required_items) alongside P1 finding -> hold_incomplete_review
+        incomp_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {
+                        **receipt(
+                            "gemini-red",
+                            "plan-1",
+                            verdict="CHANGES_REQUIRED",
+                            findings=[{"id": "B-1", "severity": "P1", "summary": "tie defect"}],
+                        ),
+                        "shard_id": "numerics",
+                        "review_budget_exhausted": True,
+                    },
+                    {
+                        **receipt("gemini-red", "plan-1"),
+                        "shard_id": "inputs-compat",
+                        "unchecked_required_items": ["I-09"],
+                    },
+                    receipt("gemini-blue", "plan-1"),
+                ],
+            },
+            expected_exit=1,
+        )
+        self.assertEqual(incomp_rep["action"], "hold_incomplete_review")
+        self.assertEqual(incomp_rep["incomplete_roles"], ["gemini-red"])
+        self.assertEqual(incomp_rep["review_budget_exhausted_roles"], ["gemini-red"])
+        self.assertEqual(incomp_rep["unchecked_required_items"], {"gemini-red": ["I-09"]})
+        self.assertEqual(
+            incomp_rep["incomplete_shards"],
+            {
+                "gemini-red": {
+                    "numerics": {"review_budget_exhausted": True, "unchecked_required_items": []},
+                    "inputs-compat": {"review_budget_exhausted": False, "unchecked_required_items": ["I-09"]},
+                }
+            },
+        )
+        self.assertEqual(incomp_rep["blocking_count"], 1)
+        self.assertEqual(incomp_rep["blocking_findings"][0]["shard_id"], "numerics")
+
+        # Pending verification in shard -> hold_verification
+        pend_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-1",
+                "round": 1,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "numerics"},
+                    {
+                        **receipt(
+                            "gemini-red",
+                            "plan-1",
+                            verdict="CHANGES_REQUIRED",
+                            findings=[{"id": "PV-1", "severity": "P1", "adjudication": "pending_verification", "summary": "check"}],
+                        ),
+                        "shard_id": "inputs-compat",
+                    },
+                    receipt("gemini-blue", "plan-1"),
+                ],
+            },
+            expected_exit=1,
+        )
+        self.assertEqual(pend_rep["action"], "hold_verification")
+        self.assertEqual(pend_rep["pending_verification"][0]["shard_id"], "inputs-compat")
+
+        # Stale shard receipt preserves shard_id and keeps shard missing
+        stale_rep = self.eval_json(
+            {
+                "stage": "plan",
+                "candidate_id": "plan-2",
+                "round": 2,
+                "review_shards": {"gemini-red": shards},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "numerics"},
+                    {**receipt("gemini-red", "plan-2"), "shard_id": "inputs-compat"},
+                    receipt("gemini-blue", "plan-2"),
+                ],
+            },
+            expected_exit=0,
+        )
+        self.assertEqual(stale_rep["action"], "wait_or_dispatch")
+        self.assertEqual(stale_rep["next_dispatch_shards"], {"gemini-red": ["numerics"]})
+        self.assertEqual(stale_rep["stale_receipts"][0]["shard_id"], "numerics")
+
+    def test_orthogonal_review_shards_schema_validation_errors(self):
+        base = {"stage": "plan", "candidate_id": "plan-1", "round": 1}
+        invalid_states = [
+            {**base, "review_shards": {}, "receipts": []},
+            {**base, "review_shards": {"gemini-red": ["only-one"]}, "receipts": []},
+            {**base, "review_shards": {"gemini-red": ["s1", "s2", "s3", "s4", "s5"]}, "receipts": []},
+            {**base, "review_shards": {"gemini-red": ["s1", " s1 "]}, "receipts": []},
+            {**base, "review_shards": {"Gemini Red": ["s1", "s2"], "gemini-red": ["s3", "s4"]}, "receipts": []},
+            {
+                **base,
+                "review_shards": {"gemini-red": ["s1", "s2"]},
+                "receipts": [receipt("gemini-red", "plan-1")],
+            },
+            {
+                **base,
+                "review_shards": {"gemini-red": ["s1", "s2"]},
+                "receipts": [{**receipt("gemini-red", "plan-1"), "shard_id": "unknown"}],
+            },
+            {
+                **base,
+                "review_shards": {"gemini-red": ["s1", "s2"]},
+                "receipts": [
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "s1"},
+                    {**receipt("gemini-red", "plan-1"), "shard_id": "s1"},
+                ],
+            },
+            {
+                **base,
+                "review_shards": {"gemini-red": ["s1", "s2"]},
+                "receipts": [{**receipt("gemini-blue", "plan-1"), "shard_id": "s1"}],
+            },
+        ]
+        for idx, bad in enumerate(invalid_states):
+            with self.subTest(case=idx):
+                proc = self.run_evaluate(bad)
+                self.assertEqual(proc.returncode, 2, proc.stdout)
+
+    def test_preflight_snapshot_dir_limit_and_sharding_recommendation(self):
+        small_snap = self.scratch / "small_snap"
+        small_snap.mkdir()
+        (small_snap / "manifest.json").write_text('{"candidate_id": "c1"}\n', encoding="utf-8")
+        (small_snap / "sequence.json").write_text('["plan.md"]\n', encoding="utf-8")
+        (small_snap / "plan.md").write_text("x" * 1024, encoding="utf-8")
+        small_proc = self.run_preflight("--path", str(self.scratch), "--snapshot-dir", str(small_snap), "--min-free-mib", "1")
+        self.assertEqual(small_proc.returncode, 0, small_proc.stderr or small_proc.stdout)
+        small_rep = json.loads(small_proc.stdout)
+        self.assertEqual(small_rep["snapshot_bytes"], 1024)
+        self.assertEqual(small_rep["snapshot_files"], 1)
+        self.assertEqual(small_rep["mcp_read_limit_bytes"], 7000)
+        self.assertFalse(small_rep["orthogonal_sharding_recommended"])
+        self.assertNotIn("orthogonal_sharding_recommended", small_rep["warnings"])
+
+        large_snap = self.scratch / "large_snap"
+        large_snap.mkdir()
+        (large_snap / "manifest.json").write_text('{"candidate_id": "c2"}\n', encoding="utf-8")
+        (large_snap / "sequence.json").write_text('["big.txt"]\n', encoding="utf-8")
+        (large_snap / "big.txt").write_text("y" * (121 * 1024), encoding="utf-8")
+        large_proc = self.run_preflight("--path", str(self.scratch), "--snapshot-dir", str(large_snap), "--min-free-mib", "1")
+        self.assertEqual(large_proc.returncode, 1, large_proc.stderr or large_proc.stdout)
+        large_rep = json.loads(large_proc.stdout)
+        self.assertEqual(large_rep["snapshot_bytes"], 121 * 1024)
+        self.assertEqual(large_rep["mcp_read_limit_bytes"], 7000)
+        self.assertTrue(large_rep["orthogonal_sharding_recommended"])
+        self.assertIn("orthogonal_sharding_recommended", large_rep["warnings"])
+
+        outside_file = self.scratch / "outside.txt"
+        outside_file.write_text("secret", encoding="utf-8")
+        esc_snap = self.scratch / "esc_snap"
+        esc_snap.mkdir()
+        (esc_snap / "leak.txt").symlink_to(outside_file)
+        esc_proc = self.run_preflight("--path", str(self.scratch), "--snapshot-dir", str(esc_snap), "--min-free-mib", "1")
+        self.assertEqual(esc_proc.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

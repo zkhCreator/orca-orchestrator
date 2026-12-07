@@ -50,6 +50,7 @@ STATE_OPTIONAL = frozenset({
     "last_rejecting_group",
     "group1_passed_candidate_id",
     "slice_id",
+    "review_shards",
     "invariant_driven",
     "invariant_spec_sha256",
     "test_contract_lock_mode",
@@ -91,8 +92,10 @@ RULE_VERIF_STATUSES = frozenset({"PASS", "FAIL", "UNKNOWN", "NOT_RUN"})
 QUESTION_REQUIRED = frozenset({"id", "rule_ids", "question", "risk", "blocking"})
 QUESTION_RISKS = frozenset({"HIGH", "MEDIUM", "LOW"})
 SHA256_HEX_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+MAX_MCP_READ_BYTES = 7000
 RECEIPT_REQUIRED = frozenset({"role", "candidate_id", "verdict"})
 RECEIPT_ALLOWED = RECEIPT_REQUIRED | {
+    "shard_id",
     "findings",
     "contract_version",
     "contract_sha256",
@@ -162,11 +165,13 @@ def normalize_role(raw_role):
     return slug
 
 
-def validate_finding(raw_finding, role, verdict):
+def validate_finding(raw_finding, role, verdict, *, shard_id=None):
     if not isinstance(raw_finding, dict) or raw_finding.keys() - FINDING_ALLOWED:
         raise ValueError("Finding contains unsupported fields or invalid structure")
 
     normalized = {"role": role}
+    if shard_id is not None:
+        normalized["shard_id"] = shard_id
 
     if "id" in raw_finding and raw_finding["id"] is not None:
         normalized["id"] = require_nonempty_str(raw_finding["id"], "finding.id")
@@ -244,6 +249,10 @@ def classify_receipt(
     if verdict not in VERDICTS:
         raise ValueError(f"Unsupported verdict: {raw_receipt['verdict']!r}")
 
+    shard_id = raw_receipt.get("shard_id")
+    if shard_id is not None:
+        shard_id = require_nonempty_str(shard_id, "receipt.shard_id")
+
     contract_version = raw_receipt.get("contract_version")
     if contract_version is not None:
         contract_version = require_nonempty_str(contract_version, "receipt.contract_version")
@@ -272,7 +281,7 @@ def classify_receipt(
 
     buckets = {"blocking": [], "advisory": [], "pending": [], "ruled_out": []}
     for raw_finding in raw_findings:
-        bucket, item = validate_finding(raw_finding, role, verdict)
+        bucket, item = validate_finding(raw_finding, role, verdict, shard_id=shard_id)
         buckets[bucket].append(item)
 
     stale_reason = None
@@ -299,6 +308,8 @@ def classify_receipt(
         }
         if include_stale_reason or stale_reason != "candidate_id_mismatch":
             stale_entry["stale_reason"] = stale_reason
+        if shard_id is not None:
+            stale_entry["shard_id"] = shard_id
         if contract_version is not None:
             stale_entry["contract_version"] = contract_version
         if contract_sha256 is not None:
@@ -309,6 +320,7 @@ def classify_receipt(
     if verdict == "BLOCKED":
         return True, {
             "role": role,
+            "shard_id": shard_id,
             "verdict": verdict,
             "status": "blocked",
             "blocking": [],
@@ -337,6 +349,7 @@ def classify_receipt(
 
     return True, {
         "role": role,
+        "shard_id": shard_id,
         "verdict": verdict,
         "status": status,
         "blocking": buckets["blocking"],
@@ -349,6 +362,111 @@ def classify_receipt(
         "unchecked_required_items": unchecked_required_items,
         "contract_version": contract_version,
         "contract_sha256": contract_sha256,
+    }
+
+
+def validate_review_shards(raw_shards):
+    if raw_shards is None:
+        return {}
+    if not isinstance(raw_shards, dict) or not raw_shards:
+        raise ValueError("review_shards must be a non-empty object when provided")
+    normalized = {}
+    for raw_role, shard_list in raw_shards.items():
+        role = normalize_role(raw_role)
+        if role in normalized:
+            raise ValueError(f"Duplicate role in review_shards: {role}")
+        if not isinstance(shard_list, list):
+            raise ValueError(f"review_shards[{role}] must be a list")
+        clean_shards = [require_nonempty_str(s, f"review_shards[{role}][]") for s in shard_list]
+        if not (2 <= len(clean_shards) <= 4):
+            raise ValueError(f"review_shards[{role}] must contain 2 to 4 shards")
+        if len(set(clean_shards)) != len(clean_shards):
+            raise ValueError(f"Duplicate shard_id in review_shards[{role}]")
+        normalized[role] = clean_shards
+    return normalized
+
+
+def synthesize_sharded_role(role, declared_shards, shard_map):
+    shard_statuses = {sid: shard_map[sid]["status"] for sid in declared_shards if sid in shard_map}
+    blocked_shards = [
+        sid for sid in declared_shards
+        if sid in shard_map and shard_map[sid]["status"] == "blocked"
+    ]
+    missing_shards = [sid for sid in declared_shards if sid not in shard_map]
+    received = [shard_map[sid] for sid in declared_shards if sid in shard_map]
+
+    advisory = [item for s in received for item in s["advisory"]]
+    ruled_out = [item for s in received for item in s["ruled_out"]]
+
+    if blocked_shards:
+        review_budget_exhausted = any(s["review_budget_exhausted"] for s in received)
+        unchecked_required_items = [item for s in received for item in s["unchecked_required_items"]]
+        return True, {
+            "role": role,
+            "verdict": "BLOCKED",
+            "status": "blocked",
+            "blocking": [],
+            "advisory": advisory,
+            "pending": [],
+            "ruled_out": ruled_out,
+            "unstructured_rejection": False,
+            "incomplete_coverage": review_budget_exhausted or bool(unchecked_required_items),
+            "review_budget_exhausted": review_budget_exhausted,
+            "unchecked_required_items": unchecked_required_items,
+            "blocked_shards": blocked_shards,
+            "shard_statuses": shard_statuses,
+        }
+
+    if missing_shards:
+        return False, {
+            "role": role,
+            "received_count": len(received),
+            "missing_shards": missing_shards,
+            "shard_statuses": shard_statuses,
+            "advisory": advisory,
+            "ruled_out": ruled_out,
+        }
+
+    blocking = [item for s in received for item in s["blocking"]]
+    pending = [item for s in received for item in s["pending"]]
+    unstructured = any(s["unstructured_rejection"] for s in received)
+    review_budget_exhausted = any(s["review_budget_exhausted"] for s in received)
+    unchecked_required_items = [item for s in received for item in s["unchecked_required_items"]]
+    incomplete = review_budget_exhausted or bool(unchecked_required_items)
+    incomplete_shards = {
+        sid: {
+            "review_budget_exhausted": shard_map[sid]["review_budget_exhausted"],
+            "unchecked_required_items": shard_map[sid]["unchecked_required_items"],
+        }
+        for sid in declared_shards
+        if shard_map[sid]["incomplete_coverage"]
+    }
+
+    if pending:
+        status = "pending_verification"
+    elif blocking or unstructured:
+        status = "changes_required"
+    elif incomplete:
+        status = "incomplete_coverage"
+    elif all(s["status"] == "satisfied" for s in received):
+        status = "satisfied"
+    else:
+        status = "satisfied_non_blocking"
+
+    return True, {
+        "role": role,
+        "verdict": "CHANGES_REQUIRED" if status in ("changes_required", "pending_verification") else "PASS",
+        "status": status,
+        "blocking": blocking,
+        "advisory": advisory,
+        "pending": pending,
+        "ruled_out": ruled_out,
+        "unstructured_rejection": unstructured,
+        "incomplete_coverage": incomplete,
+        "review_budget_exhausted": review_budget_exhausted,
+        "unchecked_required_items": unchecked_required_items,
+        "incomplete_shards": incomplete_shards,
+        "shard_statuses": shard_statuses,
     }
 
 
@@ -429,6 +547,8 @@ def validate_state(raw_state, *, live_contract_report=None):
     slice_id = raw_state.get("slice_id")
     if slice_id is not None:
         slice_id = require_nonempty_str(slice_id, "slice_id")
+
+    review_shards = validate_review_shards(raw_state.get("review_shards"))
 
     if "invariant_driven" in raw_state:
         invariant_driven = require_bool(raw_state["invariant_driven"], "invariant_driven")
@@ -658,6 +778,9 @@ def validate_state(raw_state, *, live_contract_report=None):
         raise ValueError("receipts must be a list")
 
     active_receipts = {}
+    sharded_receipts = {role: {} for role in review_shards}
+    partial_sharded = {}
+    shard_statuses = {}
     stale_receipts = []
     for raw_receipt in raw_receipts:
         is_active, parsed = classify_receipt(
@@ -672,9 +795,29 @@ def validate_state(raw_state, *, live_contract_report=None):
             stale_receipts.append(parsed)
             continue
         role = parsed["role"]
-        if role in active_receipts:
-            raise ValueError(f"Duplicate active receipt for role: {role}")
-        active_receipts[role] = parsed
+        shard_id = parsed["shard_id"]
+        if role in review_shards:
+            if shard_id is None:
+                raise ValueError(f"Sharded role {role} requires receipt.shard_id")
+            if shard_id not in review_shards[role]:
+                raise ValueError(f"Unknown shard_id {shard_id!r} for role {role}")
+            if shard_id in sharded_receipts[role]:
+                raise ValueError(f"Duplicate active receipt for role {role} shard {shard_id}")
+            sharded_receipts[role][shard_id] = parsed
+        else:
+            if shard_id is not None:
+                raise ValueError(f"Unexpected shard_id for unsharded role: {role}")
+            if role in active_receipts:
+                raise ValueError(f"Duplicate active receipt for role: {role}")
+            active_receipts[role] = parsed
+
+    for role, declared_shards in review_shards.items():
+        complete, synthesized = synthesize_sharded_role(role, declared_shards, sharded_receipts[role])
+        shard_statuses[role] = synthesized["shard_statuses"]
+        if complete:
+            active_receipts[role] = synthesized
+        else:
+            partial_sharded[role] = synthesized
 
     return {
         "stage": stage,
@@ -689,6 +832,9 @@ def validate_state(raw_state, *, live_contract_report=None):
         "last_rejecting_group": last_rejecting,
         "group1_passed_candidate_id": g1_passed_cid,
         "slice_id": slice_id,
+        "review_shards": review_shards,
+        "partial_sharded": partial_sharded,
+        "shard_statuses": shard_statuses,
         "invariant_driven": invariant_driven,
         "invariant_spec_sha256": invariant_spec_sha256,
         "test_contract_lock_mode": test_contract_lock_mode,
@@ -1032,12 +1178,20 @@ def evaluate_state(state, live_contract_report=None):
     review_scope = "full" if round_num == 1 else "delta"
 
     active = state["active_receipts"]
+    partial_sharded = state["partial_sharded"]
     deferred_followups = []
     ruled_out_findings = []
+    role_statuses = {}
     for role in CANONICAL_ROLES:
         if role in active:
+            role_statuses[role] = active[role]["status"]
             deferred_followups.extend(active[role]["advisory"])
             ruled_out_findings.extend(active[role]["ruled_out"])
+        elif role in partial_sharded:
+            if partial_sharded[role]["received_count"] > 0:
+                role_statuses[role] = "waiting_shards"
+            deferred_followups.extend(partial_sharded[role]["advisory"])
+            ruled_out_findings.extend(partial_sharded[role]["ruled_out"])
 
     report = {
         "stage": state["stage"],
@@ -1049,11 +1203,13 @@ def evaluate_state(state, live_contract_report=None):
         "review_scope": review_scope,
         "primary_group": primary_group,
         "confirm_group": confirm_group,
-        "role_statuses": {role: active[role]["status"] for role in CANONICAL_ROLES if role in active},
+        "role_statuses": role_statuses,
         "stale_receipts": state["stale_receipts"],
         "deferred_followups": deferred_followups,
         "ruled_out_findings": ruled_out_findings,
     }
+    if state["review_shards"]:
+        report["shard_statuses"] = state["shard_statuses"]
     if state["slice_id"] is not None:
         report["slice_id"] = state["slice_id"]
     if live_contract_report is not None:
@@ -1097,6 +1253,13 @@ def evaluate_state(state, live_contract_report=None):
                 active_group=group_name,
                 blocked_roles=blocked_roles,
             )
+            blocked_shards = {
+                r: active[r]["blocked_shards"]
+                for r in blocked_roles
+                if "blocked_shards" in active[r]
+            }
+            if blocked_shards:
+                report["blocked_shards"] = blocked_shards
             return 1, report
 
     if state["test_contract_dispute_status"] == "open":
@@ -1170,6 +1333,13 @@ def evaluate_state(state, live_contract_report=None):
                 next_dispatch_roles=missing,
                 dispatch_review_scope=review_scope,
             )
+            next_dispatch_shards = {
+                r: partial_sharded[r]["missing_shards"]
+                for r in missing
+                if r in partial_sharded
+            }
+            if next_dispatch_shards:
+                report["next_dispatch_shards"] = next_dispatch_shards
             if (
                 group_name == "group1"
                 and primary_group == "group2"
@@ -1204,6 +1374,13 @@ def evaluate_state(state, live_contract_report=None):
                     if active[r]["unchecked_required_items"]
                 },
             )
+            incomplete_shards = {
+                r: active[r]["incomplete_shards"]
+                for r in incomplete_roles
+                if active[r].get("incomplete_shards")
+            }
+            if incomplete_shards:
+                report["incomplete_shards"] = incomplete_shards
             if blocking or unstructured:
                 report.update(
                     blocking_count=len(blocking) + len(unstructured),
@@ -1345,6 +1522,48 @@ def run_preflight(args):
         if args.subsystems >= args.split_subsystems:
             split_triggers.append("subsystems")
 
+    if args.snapshot_dir is not None:
+        if not args.snapshot_dir.exists() or not args.snapshot_dir.is_dir():
+            raise ValueError(f"Snapshot directory does not exist: {args.snapshot_dir}")
+        snap_root = args.snapshot_dir.resolve()
+        snapshot_bytes = 0
+        snapshot_files = 0
+        for dirpath, dirnames, filenames in os.walk(snap_root, followlinks=False):
+            dp = Path(dirpath)
+            for dname in dirnames:
+                dpath = dp / dname
+                if dpath.is_symlink():
+                    try:
+                        dpath.resolve().relative_to(snap_root)
+                    except ValueError as exc:
+                        raise ValueError(
+                            f"Snapshot symlink escapes directory: {dpath.relative_to(snap_root)}"
+                        ) from exc
+            for fname in filenames:
+                fpath = dp / fname
+                rel = fpath.relative_to(snap_root).as_posix()
+                if fpath.is_symlink():
+                    try:
+                        fpath.resolve().relative_to(snap_root)
+                    except ValueError as exc:
+                        raise ValueError(f"Snapshot symlink escapes directory: {rel}") from exc
+                    continue
+                if rel in ("manifest.json", "sequence.json"):
+                    continue
+                if fpath.is_file():
+                    snapshot_bytes += fpath.stat().st_size
+                    snapshot_files += 1
+        orthogonal_sharding_recommended = snapshot_bytes > args.split_patch_kb * 1024
+        report.update(
+            snapshot_bytes=snapshot_bytes,
+            snapshot_kb=round(snapshot_bytes / 1024, 2),
+            snapshot_files=snapshot_files,
+            mcp_read_limit_bytes=MAX_MCP_READ_BYTES,
+            orthogonal_sharding_recommended=orthogonal_sharding_recommended,
+        )
+        if orthogonal_sharding_recommended:
+            warnings.append("orthogonal_sharding_recommended")
+
     decomposition_recommended = bool(split_triggers)
     if decomposition_recommended:
         warnings.append("oversized_candidate_split_recommended")
@@ -1454,6 +1673,12 @@ def build_parser():
     pre_parser = subparsers.add_parser("preflight", help="Check host disk, payload transport, and split triggers")
     pre_parser.add_argument("--path", required=True, type=Path, help="Workspace or host directory to check")
     pre_parser.add_argument("--patch", type=Path, help="Optional Git patch file to measure")
+    pre_parser.add_argument(
+        "--snapshot-dir",
+        type=Path,
+        default=None,
+        help="Optional read-only review snapshot directory to measure for MCP limits and orthogonal sharding",
+    )
     pre_parser.add_argument(
         "--container-tests",
         action="store_true",
