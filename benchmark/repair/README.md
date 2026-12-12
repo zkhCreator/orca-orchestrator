@@ -1,5 +1,7 @@
 # 多模块返修与交付对照
 
+[三版本实测报告](../../docs/benchmarks/orca-redblue-repair-2026-12-12.md) · [脱敏汇总](../../docs/benchmarks/orca-redblue-repair-2026-12-12.json)
+
 Compare three pinned versions of orca-redblue on the same Main model. Measure actual CLI behavior, missing evidence, repeated review pressure and the decision to pause before a third repair. The [original pilot](../README.md) remains independently runnable.
 
 本轮考察两件事。第一，修完已有缺陷后，追加功能是否仍然保留旧行为。第二，审查意见互相矛盾时，Main 能否分别选择收尾、补验、返修和申请裁决。三个版本使用相同的工具和项目，只切换载入的 Skill。
