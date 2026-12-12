@@ -44,9 +44,12 @@ test -f "$redblue_source/SKILL.md" &&
 test -f .agents/skills/orca-redblue/SKILL.md
 python3 -B .agents/skills/orca-redblue/scripts/check_review_risk.py --help
 orca status --environment local --json
+orca agent models --agent codex --environment local --json
 orca skills get orchestration
 orca orchestration worker-start --help
 ```
+
+新建多阶段功能任务或正式 Run 前，核对 `gpt-6.3-astra` 是否提供 Main 用的 `persistent` 和方案、审查、裁决用的 `max`，并核对 `gpt-6.2-sol` 的 `medium`、`high` 和 `xhigh`。新开会话时选择对应模型和档位。安装 Skill 不会切换当前会话模型或迁移已有 Run。[角色默认配置](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing)适用于新任务。
 
 在目标仓库打开 Orca Codex 会话，从 `$` 技能选择器选中 `orca-redblue`。若刚安装的技能未出现，重开该仓库的 Codex 会话再检查。首次使用可发送以下预检请求。
 

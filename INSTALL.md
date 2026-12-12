@@ -44,9 +44,12 @@ From the root of the target repository, verify the skill entry, helper script, l
 test -f .agents/skills/orca-redblue/SKILL.md
 python3 -B .agents/skills/orca-redblue/scripts/check_review_risk.py --help
 orca status --environment local --json
+orca agent models --agent codex --environment local --json
 orca skills get orchestration
 orca orchestration worker-start --help
 ```
+
+For new multi-stage features and formal Runs, confirm `gpt-6.3-astra` offers `persistent` for Main and `max` for the planning, review and adjudication roles. Confirm `gpt-6.2-sol` offers `medium`, `high` and `xhigh`. Choose the intended model and effort when opening the session. Installing this skill does not change the active model or migrate existing Runs. [Role defaults](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing) apply to new work.
 
 Open an Orca Codex session in the target repository and select `orca-redblue` from the `$` skill picker. If a newly installed skill does not appear immediately, reopen the Codex session in that repository and check again. For first-time setup, send the following preflight request:
 
