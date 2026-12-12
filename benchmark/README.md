@@ -4,6 +4,8 @@
 
 [2026-12-12 live pilot · 三版本实测报告](../docs/benchmarks/orca-redblue-pilot-2026-12-12.md) · [Aggregate data · 脱敏汇总](../docs/benchmarks/orca-redblue-pilot-2026-12-12.json)
 
+[Multi-module repair benchmark · 多模块返修与连续审查对照](repair/README.md) runs 36 matched sessions with a fixed Main model, seeded defects and executable handoff histories.
+
 Measure whether Main ships two consecutive requests without losing working behavior or spending effort on optional edits. Separate eight blind next-action trials measure when to repair, verify, request a signature or deliver. The benchmark lives outside the skill package.
 
 Run from a full repository checkout with Python 3.9 or newer. Calibration and unit tests need only the standard library. A live trial requires an authenticated Codex CLI with the app-server capabilities checked by `preflight`. Delivery trials also require Docker and a local `python:3.12-slim` image. The runner never pulls an image.
