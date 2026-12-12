@@ -274,6 +274,12 @@ The repository root `agents/` symlink points to the role directory packaged insi
 
 Verify each role's provider, model, and effort tier against your deployment and Run agreement: [Formal Roles & Routing](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing).
 
+## Benchmark and December 4 release
+
+The [feature delivery benchmark](benchmark/README.md) compares the December 4, December 7 and December 12 skill packages. It checks two consecutive requests per project and four pairs of blind decisions. Run `python3 -B -m benchmark calibrate` from the repository root for offline controls. Only the explicit `run` command sends model prompts.
+
+The annotated release tag [orca-redblue-2026-12-04](https://github.com/zkhCreator/orca-orchestrator/tree/orca-redblue-2026-12-04) points to the original December 4 commit `77b7839`. Inspect that skill without switching branches with `git show orca-redblue-2026-12-04:.agents/skills/orca-redblue/SKILL.md`.
+
 ## References
 
 - [Feature delivery replay](docs/iterations/orca-redblue/feature-review-replay.md) covers repair, evidence, sign-off and stopping decisions.

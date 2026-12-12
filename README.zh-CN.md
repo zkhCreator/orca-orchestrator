@@ -276,6 +276,12 @@ sequenceDiagram
 
 各角色的 provider、模型与档位按实际部署和 Run 约定核对。[正式角色与路由](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing)
 
+## Benchmark 与 12 月 4 日版本
+
+[功能交付评测](benchmark/README.md)对比 12 月 4 日、7 日和 12 日的 Skill。每个项目连续交付两次需求，另有四对独立判断题。在仓库根目录运行 `python3 -B -m benchmark calibrate` 可离线校准。只有显式执行 `run` 才会发送模型请求。
+
+带说明的发布标签 [orca-redblue-2026-12-04](https://github.com/zkhCreator/orca-orchestrator/tree/orca-redblue-2026-12-04) 指向 12 月 4 日原始提交 `77b7839`。无需切换分支即可通过 `git show orca-redblue-2026-12-04:.agents/skills/orca-redblue/SKILL.md` 查看当时的入口。
+
 ## 参考（以下 Skill 规范以英文单一版本维护）
 
 - [功能交付回放](docs/iterations/orca-redblue/feature-review-replay.md)用于检验返修、补验、签审与停止时机。
