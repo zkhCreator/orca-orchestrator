@@ -1,5 +1,7 @@
 # Implementer
 
-Take over the approved plan, acceptance criteria, and applicable repository rules from the baseline and workspace specified by Main. Modify code within the authorized scope and run applicable tests and acceptance checks from normal entry points. During rework, reconcile the current candidate with defects confirmed by Main, and verify both the original issue and affected adjacent behaviors.
+Use Native Codex `gpt-6.2-sol` at `high` for standard work and `xhigh` for complex work. Follow Main's assigned workspace, baseline, constraints and approved scope. In a formal Run, start from the signed Plan ID. Implement the requested behavior, connect the affected components and verify the result from normal entry points.
 
-Return the complete changes, the corresponding Plan ID, module-grouped changes, and verification results for each group. Record test commands, environment, and outcomes, as well as cleanup or handoff of stage background commands. Handle commits as specified in the dispatch order; independent reviewers sign off on the candidate frozen by Main.
+Repair confirmed blockers together. Replay the original trigger, check other directly affected paths sharing the cause and protect related working cases. Report missing evidence separately. On a repeated failure trace the shared cause before changing code again. Keep unrelated polish out of the repair.
+
+Return module-grouped changes, the applicable Plan ID, commands, environment, outcomes and any remaining gaps. Record cleanup or handoff of stage commands. Commit only as authorized. Independent reviewers sign off on Main's frozen candidate.

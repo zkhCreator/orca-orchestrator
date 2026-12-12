@@ -1,36 +1,40 @@
 ---
 name: orca-redblue
-description: Risk-based development and review orchestration skill for Orca Main. Supports direct implementation, AGY local review, dual-model-family formal red-blue sign-off, route blind evaluation, deployment preflight, resuming existing Runs, and temporary Orca review project cleanup.
+description: Develop and verify features in Orca. Use for direct changes, multi-stage feature delivery, targeted AGY review, formal Gemini and Astra sign-off, route evaluation, deployment preflight, Run recovery and temporary project cleanup.
 ---
 
 # Orca Main Intake and Review
 
-See [Main Role Spec](references/agents/main.md) for Main's intake, adjudication, and delivery responsibilities.
-
 ## New Requests
 
-Main determines the acceptance scope from the original requirements and repository rules. [Risk Routing](references/risk-routing.md) defines the checks before dispatch and when freezing code. Ask the user only for ambiguities that change the deliverable and cannot be resolved from existing materials.
+Start from the user's requested result, the normal entry point and the repository's mandatory constraints. Ask only when unresolved ambiguity changes the deliverable. Respect the requested stopping point, including plan-only work and owner approvals.
 
-- When the goal is clear, reversible, and verifiable from normal entry points, default to **Direct Implementation**. The current agent modifies, verifies, and delivers directly. When effort tiers are selectable, use Sol `medium` for localized styling, copy, or single-point fixes, Sol `high` for standard planning and implementation, and Sol `xhigh` for identified complex implementation.
-- When a specific risk warrants independent judgment before or during implementation, use **Local Review**, delegating only that question to [one reviewer](#local-review). Other independently verifiable work may continue.
-- When the user explicitly requests Formal Red-Blue, the repository mandates it, or picking the wrong critical design would cause hard-to-recover consequences and truly requires independent plan review before implementation, follow the [Formal Red-Blue Flow](references/formal-review.md).
+**Choose Main by the work involved.** For a simple, reversible change, one agent implements and checks it directly (Sol `medium` where selectable). Use Native Codex `gpt-6.3-astra` at `persistent` for [Main](references/agents/main.md) on every new multi-stage feature and new formal Run. A feature has multiple stages when delivery depends on coordinated milestones, such as a producer change followed by client integration and end-to-end verification. Editing and testing one localized change alone stays simple. Only Main uses `persistent`.
 
-Both Direct Implementation and Local Review stay within the current task. Only new requests entering Formal Red-Blue create a Run. For new formal Runs, Sol `medium` is the default Main for intake, dispatch, receipt handling, and gate progression. Use scripts for mechanical checks and dispatch complex evidence decisions to a [separate `max` session](references/formal-review.md#complex-adjudication) under the same Run. Every path follows the target repository's Git, credential, acceptance, and mandated sign-off rules. Commits, pushes, and external notifications proceed according to the current authorization.
+**Choose review by risk.** Apply [Risk Routing](references/risk-routing.md) independently of Main's effort. A multi-stage feature can use any of these paths.
+
+- **Direct Implementation** is the default for clear, reversible work verifiable from normal entry points. Work in the current task. When implementation has a separate owner, use `gpt-6.2-sol` at `high`, or `xhigh` for complex changes.
+- **Local Review** sends [one concrete risk question](#local-review) to an independent reviewer. Continue unrelated work in the same task.
+- **Formal Red-Blue** applies when explicitly requested, required by repository rules, or a hard-to-reverse critical design needs independent plan review. Only this path creates a Run. Follow the [Formal Review](references/formal-review.md) sequence for Plan and Code.
+
+**Finish the feature.** Implement the requested behavior through its real entry points. A proposal, review report or passing helper test alone cannot deliver a requested implementation. Apply [Feature Delivery](references/feature-delivery.md) to findings and rework. Fix confirmed P0/P1 issues, obtain missing required evidence and let Main archive optional suggestions. Once the agreed outcomes, required checks and applicable sign-offs pass, deliver and stop. No extra clean round is needed.
+
+Follow the target repository's Git isolation and credential rules. Commit, integrate, push or send notifications only within current authorization.
 
 ## Local Review
 
-Prefer **Orchestrator** in Google's official Antigravity CLI `agy`. Start a fresh read-only session and verify the actual route. When the planner model is selectable, start with Neon `Medium` and use `High` when reasoning through complex states. Verify the actually selectable names or identifiers for the current account with `agy models`. [Google Official Documentation](https://antigravity.google/docs/models#orchestrator)
+Prefer **Orchestrator** in Google's official Antigravity CLI `agy`. Start a fresh read-only session and verify the actual route. Where selectable, start with Neon `Medium` and use `High` for complex states. Verify available names or identifiers with `agy models`. [Google Official Documentation](https://antigravity.google/docs/models#orchestrator)
 
-Provide the reviewer with [Local Reviewer Spec](references/agents/local-reviewer.md), the original requirements, a single decidable risk question, relevant code changes, and existing verification evidence. Main verifies findings from actual entry points or candidate artifacts and owns fixes and validation.
+Provide the [Local Reviewer Spec](references/agents/local-reviewer.md), requirements, one decidable question, relevant changes and existing evidence. Main verifies findings against actual entry points or candidate artifacts and owns fixes and validation.
 
-When AGY Orchestrator is unavailable, an ordinary Local Review may go to a new independent read-only session, and using the same model as the implementer is permitted. If the user or repository mandates a specific reviewer, follow that mandate. State the actual reviewer and verification results upon delivery. Gemini reviews in the formal flow follow that flow's AGY recovery rules.
+If AGY Orchestrator is unavailable, use a new independent read-only session unless a reviewer was mandated. The implementer's model is permitted in this separate session. Report the actual reviewer and verification results. Formal Gemini reviews follow their own recovery rules.
 
 ## Preflight, Trial Run, and Resume
 
-For first-time deployment preflight, full-flow validation in a temporary repository, and resuming an existing formal Run, start directly at [the corresponding entry](references/formal-review.md#intake-and-preflight). Resuming uses the original `run_id` and completed sign-off records.
+For deployment preflight, temporary repository trials or resuming a formal Run, use [Intake and Preflight](references/formal-review.md#intake-and-preflight). Resume with the original Run ID, recorded routing, gate rules and valid receipts. New defaults apply to new work only.
 
-Read [Same-Candidate Route Blind Evaluation](references/route-evaluation.md) only when the task requires measuring tier downgrades or seat reductions. Evaluation receipts are used solely to evaluate routes.
+Read [Same-Candidate Route Blind Evaluation](references/route-evaluation.md) only to measure reviewer tier or seat changes. Evaluation receipts have no sign-off authority.
 
 ## Temporary Project Cleanup
 
-When receiving an Orca project cleanup request, or when temporary projects created during the current review round need wrap-up, follow [Temporary Project Cleanup](references/project-cleanup.md) to verify ownership, preview the project list, and verify cleanup outcomes. Existing imported projects and projects still in use are protected under that workflow.
+For cleanup requests and wrapping up temporary review projects, follow [Temporary Project Cleanup](references/project-cleanup.md). Verify ownership, preview the project list and verify the outcome. Protect existing imports and projects still in use.
