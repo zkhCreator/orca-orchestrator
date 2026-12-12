@@ -278,6 +278,8 @@ Verify each role's provider, model, and effort tier against your deployment and 
 
 The [feature delivery benchmark](benchmark/README.md) compares the December 4, December 7 and December 12 skill packages. It checks two consecutive requests per project and four pairs of blind decisions. Run `python3 -B -m benchmark calibrate` from the repository root for offline controls. Only the explicit `run` command sends model prompts.
 
+The [multi-module repair benchmark](benchmark/repair/README.md) uses the same Astra 6.3 Persistent Main across all three packages. It tests new features after defect repairs, conflicting review notes, missing evidence and recurrence after two repair attempts. Run `python3 -B -m benchmark.repair calibrate` for its offline controls.
+
 The annotated release tag [orca-redblue-2026-12-04](https://github.com/zkhCreator/orca-orchestrator/tree/orca-redblue-2026-12-04) points to the original December 4 commit `77b7839`. Inspect that skill without switching branches with `git show orca-redblue-2026-12-04:.agents/skills/orca-redblue/SKILL.md`.
 
 ## References

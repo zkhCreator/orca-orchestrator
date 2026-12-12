@@ -280,6 +280,8 @@ sequenceDiagram
 
 [功能交付评测](benchmark/README.md)对比 12 月 4 日、7 日和 12 日的 Skill。每个项目连续交付两次需求，另有四对独立判断题。在仓库根目录运行 `python3 -B -m benchmark calibrate` 可离线校准。只有显式执行 `run` 才会发送模型请求。
 
+[多模块返修评测](benchmark/repair/README.md)统一使用 Astra 6.3 Persistent 作为 Main，检查修复后追加功能、矛盾审查意见、证据缺失和两次返修后同根问题复发。运行 `python3 -B -m benchmark.repair calibrate` 可离线校准。
+
 带说明的发布标签 [orca-redblue-2026-12-04](https://github.com/zkhCreator/orca-orchestrator/tree/orca-redblue-2026-12-04) 指向 12 月 4 日原始提交 `77b7839`。无需切换分支即可通过 `git show orca-redblue-2026-12-04:.agents/skills/orca-redblue/SKILL.md` 查看当时的入口。
 
 ## 参考（以下 Skill 规范以英文单一版本维护）
