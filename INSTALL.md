@@ -43,22 +43,28 @@ From the root of the target repository, verify the skill entry, helper script, l
 ```sh
 test -f .agents/skills/orca-redblue/SKILL.md
 python3 -B .agents/skills/orca-redblue/scripts/check_review_risk.py --help
-python3 -B .agents/skills/orca-redblue/scripts/check_convergence.py --help
 orca status --environment local --json
+orca agent models --agent codex --environment local --json
 orca skills get orchestration
 orca orchestration worker-start --help
 ```
 
-Open an Orca Codex session in the target repository and select `orca-redblue` from the `$` skill picker. If a newly installed skill does not appear immediately, reopen the Codex session in that repository and check again. To initialize the project and then run preflight, send:
+For new multi-stage features and formal Runs, confirm `gpt-6.3-astra` offers `persistent` for Main and `max` for the planning, review and adjudication roles. Confirm `gpt-6.2-sol` offers `medium`, `high` and `xhigh`. Choose the intended model and effort when opening the session. Installing this skill does not change the active model or migrate existing Runs. [Role defaults](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing) apply to new work.
 
-```text
-$orca-redblue Initialize this repository, including the file-organization convention, and run a first-time deployment preflight.
-```
-
-Initialization adds missing, non-conflicting guidance to the repository's root `AGENTS.md`; see [Project Initialization](.agents/skills/orca-redblue/references/project-initialization.md). To inspect the installation without changing repository rules, request preflight alone:
+Open an Orca Codex session in the target repository and select `orca-redblue` from the `$` skill picker. If a newly installed skill does not appear immediately, reopen the Codex session in that repository and check again. For first-time setup, send the following preflight request:
 
 ```text
 $orca-redblue Please run a first-time deployment preflight in the current repository and report the skill path, tool/model configuration, and pending verification items.
 ```
 
 Preflight verifies local CLI commands, role routing, and workspace isolation capabilities. Before formal production use, validate dispatch, blind review, tests, and receipts on a small change inside a temporary repository: [Preflight & Trial Run](.agents/skills/orca-redblue/references/formal-review.md#intake-and-preflight).
+
+## Updating an installation
+
+Use the full `.agents/skills/orca-redblue` directory from the default branch for new work. To check a copied installation after updating, compare the two directories from the target repository.
+
+```sh
+diff -qr "$redblue_source" "$redblue_target"
+```
+
+Review any differences before replacing files. A separate copy stays on its installed version until updated. Existing Runs retain the version and routes recorded in their checkpoints. If they require older helpers, use the corresponding Git revision in a separate checkout.

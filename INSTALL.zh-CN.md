@@ -43,22 +43,28 @@ test -f "$redblue_source/SKILL.md" &&
 ```sh
 test -f .agents/skills/orca-redblue/SKILL.md
 python3 -B .agents/skills/orca-redblue/scripts/check_review_risk.py --help
-python3 -B .agents/skills/orca-redblue/scripts/check_convergence.py --help
 orca status --environment local --json
+orca agent models --agent codex --environment local --json
 orca skills get orchestration
 orca orchestration worker-start --help
 ```
 
-在目标仓库打开 Orca Codex 会话，从 `$` 技能选择器选中 `orca-redblue`。若刚安装的技能未出现，重开该仓库的 Codex 会话再检查。需要初始化项目并执行预检时，可发送：
+新建多阶段功能任务或正式 Run 前，核对 `gpt-6.3-astra` 是否提供 Main 用的 `persistent` 和方案、审查、裁决用的 `max`，并核对 `gpt-6.2-sol` 的 `medium`、`high` 和 `xhigh`。新开会话时选择对应模型和档位。安装 Skill 不会切换当前会话模型或迁移已有 Run。[角色默认配置](.agents/skills/orca-redblue/references/formal-review.md#roles-and-routing)适用于新任务。
 
-```text
-$orca-redblue 初始化当前仓库，包括文件组织与拆分约定，然后执行首次部署预检。
-```
-
-初始化会在仓库根目录的 `AGENTS.md` 中补充缺失且不冲突的规则，详见[项目初始化](.agents/skills/orca-redblue/references/project-initialization.md)。若只想检查安装而不修改项目规则，可单独请求预检：
+在目标仓库打开 Orca Codex 会话，从 `$` 技能选择器选中 `orca-redblue`。若刚安装的技能未出现，重开该仓库的 Codex 会话再检查。首次使用可发送以下预检请求。
 
 ```text
 $orca-redblue 请在当前仓库做首次部署预检，报告 Skill 路径、工具与模型配置以及待验证项。
 ```
 
 预检核对本机命令、角色路由及隔离能力。正式使用前，可在临时仓库用一项小改动验证派工、盲审、测试与回执。[预检与试跑 (EN)](.agents/skills/orca-redblue/references/formal-review.md#intake-and-preflight)
+
+## 更新已安装的技能
+
+新任务使用默认分支中完整的 `.agents/skills/orca-redblue` 目录。更新复制安装的技能后，在目标仓库中对比来源和安装目录。
+
+```sh
+diff -qr "$redblue_source" "$redblue_target"
+```
+
+替换文件前先检查差异。独立复制的技能需要更新才能使用新版本。已有 Run 继续使用检查点记录的版本与路由。如需旧版辅助脚本，可在独立检出目录中使用对应的 Git 版本。

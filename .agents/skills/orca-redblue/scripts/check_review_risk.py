@@ -18,28 +18,14 @@ import sys
 from check_acceptance import read_json
 
 
-LEGACY_V1_RISK_FIELDS = (
+RISK_FIELDS = (
     "access_or_privacy",
     "stored_data_or_compatibility",
     "async_state_or_retry",
     "public_contract_or_external_effect",
     "material_review_conflict",
 )
-INVARIANT_FIELD = "high_dimensional_decision_logic"
-RISK_FIELDS = (*LEGACY_V1_RISK_FIELDS, INVARIANT_FIELD)
 ROUND_FIELD = "confirmed_rework_rounds"
-IRREVERSIBLE_RISK_FIELDS = (
-    "access_or_privacy",
-    "stored_data_or_compatibility",
-    "public_contract_or_external_effect",
-)
-IRREVERSIBLE_PATCH_SIGNALS = frozenset({
-    "sensitive_path",
-    "permission",
-    "data_format",
-    "public_contract",
-    "rename_or_copy",
-})
 
 CODE_SUFFIXES = frozenset({
     ".swift", ".m", ".mm", ".py", ".sql", ".sh", ".yml", ".yaml",
@@ -69,19 +55,16 @@ CHANGE_SIGNALS = {
         rb"\b(?:APIRouter|URLRequest|HTTPMethod)\b|@\w+\.(?:get|post|put|patch|delete|route)\s*\("
     ),
 }
-ASSERTION = re.compile(
-    rb"(?:\b(?:XCTAssert\w*|XCTFail|assert|self\.assert\w+)\b|(?<!\w)#(?:expect|require)\s*\()"
-)
+ASSERTION = re.compile(rb"\b(?:XCTAssert\w*|XCTFail|assert|self\.assert\w+)\b")
 
 
-def metadata_triggers(raw, *, legacy_v1=False):
-    metadata = read_json(raw) if isinstance(raw, (bytes, bytearray, str)) else raw
-    active_fields = LEGACY_V1_RISK_FIELDS if legacy_v1 else RISK_FIELDS
-    if not isinstance(metadata, dict) or metadata.keys() - {*active_fields, ROUND_FIELD}:
+def metadata_triggers(raw):
+    metadata = read_json(raw)
+    if not isinstance(metadata, dict) or metadata.keys() - {*RISK_FIELDS, ROUND_FIELD}:
         raise ValueError("Expected only the documented risk fields")
 
     triggers = []
-    for name in active_fields:
+    for name in RISK_FIELDS:
         value = metadata.get(name)
         if value is None:
             triggers.append(f"{name}:unknown")
@@ -97,30 +80,7 @@ def metadata_triggers(raw, *, legacy_v1=False):
         raise ValueError(f"{ROUND_FIELD} must be a nonnegative integer or null")
     elif rounds >= 2:
         triggers.append(f"{ROUND_FIELD}:multiple")
-
-    rework_triggered = type(rounds) is int and rounds >= 2
-    if legacy_v1:
-        invariant_driven = rework_triggered
-    else:
-        invariant_driven = (metadata.get(INVARIANT_FIELD) is not False) or rework_triggered
-    profile = "invariant_driven" if invariant_driven else "standard"
-    return triggers, profile
-
-
-def classify_governance_tier(metadata, profile, triggers):
-    if profile == "standard":
-        return "L1_standard", "none", "none"
-    rounds = metadata.get(ROUND_FIELD)
-    rework_triggered = type(rounds) is int and rounds >= 2
-    escalate_l3 = (
-        rework_triggered
-        or rounds is None
-        or any(metadata.get(field) is not False for field in IRREVERSIBLE_RISK_FIELDS)
-        or any(trigger.rsplit(":", 1)[-1] in IRREVERSIBLE_PATCH_SIGNALS for trigger in triggers)
-    )
-    if escalate_l3:
-        return "L3_full_contract", "enforced", "enforced"
-    return "L2_scoped_invariant", "scoped_lite", "optional"
+    return triggers
 
 
 def changed_paths(raw):
@@ -177,41 +137,23 @@ def main():
     parser.add_argument("--stage", required=True, choices=("plan", "code"))
     parser.add_argument("--metadata", required=True, type=Path)
     parser.add_argument("--patch", type=Path)
-    parser.add_argument(
-        "--legacy-v1",
-        action="store_true",
-        help="Accept the legacy 6-field v1 metadata schema for resumed pre-v2 Runs",
-    )
     args = parser.parse_args()
     if (args.stage == "code") != (args.patch is not None):
         parser.error("--patch is required for code and only accepted for code")
 
     try:
-        metadata_bytes = args.metadata.read_bytes()
-        metadata = read_json(metadata_bytes)
-        triggers, profile = metadata_triggers(metadata, legacy_v1=args.legacy_v1)
-        report = {
-            "stage": args.stage,
-            "schema_version": "v1" if args.legacy_v1 else "v2",
-            "profile": profile,
-            "metadata_sha256": hashlib.sha256(metadata_bytes).hexdigest(),
-        }
+        metadata = args.metadata.read_bytes()
+        triggers = metadata_triggers(metadata)
+        report = {"stage": args.stage, "metadata_sha256": hashlib.sha256(metadata).hexdigest()}
         if args.patch:
             patch = args.patch.read_bytes()
             triggers.extend(patch_triggers(patch))
             report["patch_sha256"] = hashlib.sha256(patch).hexdigest()
-    except (OSError, ValueError, RecursionError) as error:
+    except (OSError, ValueError) as error:
         print(f"Risk check unavailable: {error}", file=sys.stderr)
         return 2
 
-    governance_tier, lock_mode, dc_mode = classify_governance_tier(metadata, profile, triggers)
-    report.update(
-        risk="elevated" if triggers else "standard",
-        governance_tier=governance_tier,
-        recommended_test_contract_lock_mode=lock_mode,
-        recommended_decision_contract_mode=dc_mode,
-        triggers=triggers,
-    )
+    report.update(risk="elevated" if triggers else "standard", triggers=triggers)
     print(json.dumps(report, indent=2))
     return 0
 

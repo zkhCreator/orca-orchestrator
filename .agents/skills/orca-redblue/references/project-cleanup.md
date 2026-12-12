@@ -21,22 +21,6 @@ The script removes plain-folder projects via `orca project setup-delete`, honori
 
 The script re-reads repos and setups from Orca to verify actual removals or hides. When verifying sidebar visibility, check repos with an empty `hiddenAt`, as `orca project list` still lists hidden durable projects. Report actual removed, hidden, and pending counts, plus whether manually imported projects remain visible. On unexpected errors, read back current state before deciding whether to retry.
 
-## Permanent Deregistration & Per-Round Purge
+## Permanent Deregistration
 
-Orca's forced removal deletes saved workspace details and detaches associated open terminals from Orca without deleting files on disk. When cleaning up leftover per-round folders, review/probe terminals, and stale probe processes after explicit user confirmation, prefer the scripted round-purge workflow rather than manual one-off loops:
-
-```sh
-# Preview discovered temporary round/probe roots, folder setups, orphaned terminals, and matching processes
-python3 scripts/cleanup_projects.py --purge-rounds
-
-# Execute: closes matched terminals (--tab), stops surviving matched probe processes (SIGTERM),
-# and force-deregisters matched local plain-folder setups after verifying disk preservation
-python3 scripts/cleanup_projects.py --purge-rounds --apply
-```
-
-`--purge-rounds` is a read-only preview until `--apply` is added, and enables `--discover-temp-rounds`, `--rounds-only`, `--close-terminals`, `--check-processes`, `--stop-stale-processes`, and `--force`. You can also compose those flags explicitly with `--run-root /absolute/path/to/recorded-run-root` (for example, adding `--rounds-only --close-terminals --stop-stale-processes --force --apply` to scope cleanup to recognized round/probe subdirectories such as `plan-r*`, `code-r*`, `native-test*`, `official-canary`, `scoped-exec`, and `*probe*` under a shared run root).
-
-Safety guarantees enforced by the script:
-- Disk files and directories are never deleted (the first forced `setup-delete` verifies that an existing directory remains on disk, aborting immediately if it disappears).
-- Durable Git repositories, paths inside `$HOME`, non-round worktrees under a shared run root, and terminals bound to protected Git repositories are always excluded.
-- Matched Orca terminals are closed (`--tab`) before checking/terminating stale processes and before running `setup-delete --force`, and the script re-reads `orca repo list`, `orca project setups`, and `orca terminal list` to verify the final state (also confirm with `orca project list --environment local --json`).
+Orca's forced removal deletes saved workspace details and detaches associated open terminals from Orca. After explicit user confirmation for permanent deregistration, run `orca project setup-delete --environment local --host local --setup <setup-id> --force --json` for each approved local plain-folder project in the preview using its setup ID. Read back `orca repo list`, `orca project setups`, and `orca project list` to confirm the registration is removed from all three.

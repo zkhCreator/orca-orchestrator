@@ -1,6 +1,8 @@
 # `orca-redblue` v2 编排优化方案与正交抽象不变量实战重构
 
-> **状态**：`v2-lite` 已通过全新零上下文复核（`COMPLETE`，零 `P0`/`P1` 阻塞项），现已进一步将 **`v2-full`（前置极简契约骨架 + 独立 `Spec-to-Test Author` + SHA-256 测试契约锁 + `spec_test_dispute` 裁决与熔断）正式并入默认 `invariant_driven` 流程**；`standard` 任务保持零额外开销，历史未完结 Run 可通过 `--legacy-v1` / `"test_contract_lock_mode": "legacy_v2_lite"` 平滑恢复。
+> **历史记录**　本文记录 [`df0ac66` 时期的工作流](https://github.com/zkhCreator/orca-orchestrator/tree/df0ac66667a19f2ef28d9a141d7256ed4348ed07/.agents/skills/orca-redblue)。新任务使用[当前技能入口](../../../.agents/skills/orca-redblue/SKILL.md)。
+
+> **当时的状态**：`v2-lite` 已通过全新零上下文复核（`COMPLETE`，零 `P0`/`P1` 阻塞项），现已进一步将 **`v2-full`（前置极简契约骨架 + 独立 `Spec-to-Test Author` + SHA-256 测试契约锁 + `spec_test_dispute` 裁决与熔断）正式并入默认 `invariant_driven` 流程**；`standard` 任务保持零额外开销，历史未完结 Run 可通过 `--legacy-v1` / `"test_contract_lock_mode": "legacy_v2_lite"` 平滑恢复。
 
 ---
 
@@ -190,7 +192,7 @@ Shared Contract Types (Window / Read / Proof / Coverage / Page / MetricInput / D
 
 ## 5. 第四部分：v2.1 增量演进——决策契约与语义验证（G0–G4 与 AC-01..AC-14）
 
-针对自然语言 `Orthogonal Invariant Spec` 仍缺少机检覆盖/冲突验证、业务授权与测试通过未分离、以及未决语义问题缺乏独立门禁的问题，在保留原有 v2-full 编排主干与全部向后兼容契约的前提下，新增轻量、确定性的决策契约闭环（[decision-contract.md](../../../.agents/skills/orca-redblue/references/decision-contract.md)）：
+针对自然语言 `Orthogonal Invariant Spec` 仍缺少机检覆盖/冲突验证、业务授权与测试通过未分离、以及未决语义问题缺乏独立门禁的问题，在保留原有 v2-full 编排主干与全部向后兼容契约的前提下，新增轻量、确定性的决策契约闭环（[decision-contract.md](https://github.com/zkhCreator/orca-orchestrator/blob/df0ac66667a19f2ef28d9a141d7256ed4348ed07/.agents/skills/orca-redblue/references/decision-contract.md)）：
 
 1. **确定性决策契约检查器（`check_decision_contract.py`）**：
    - `check` 子命令：实现 **G0（证据溯源）**、**G1（语义授权：`evidence.type` / `decision.status` / `verification.status` / `risk` 分离，禁止 `PASS` 洗白未授权假设，支持经 `authorization_ref` 授权的低风险 `DELEGATED`，明确区分 `DEFINED null` 与 `UNKNOWN`）**、**G2（合法域全量枚举、缺失组合定位、规则优先级/可机检 `merge_effects` 冲突、死规则、不变量与跨年/对称蜕变关系检查；超限或超时返回 `UNKNOWN` 而非伪 `PASS`）** 与 **G4（冻结前置门禁与验证计划映射）**，并对规则 `verification.status=FAIL/UNKNOWN` 实施阻断。
